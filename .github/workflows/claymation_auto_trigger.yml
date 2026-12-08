@@ -1,0 +1,81 @@
+name: Trigger Produksi Claymation Colab V6.1
+
+on:
+  workflow_dispatch:
+    inputs:
+      channels:
+        description: "Daftar niche ('all' untuk 6 akun, atau pisah koma)"
+        required: true
+        default: "all"
+      episodes_per_channel:
+        description: "Jumlah video per niche (3 = 18 video Full HD 12fps)"
+        required: true
+        default: "3"
+      auto_disconnect:
+        description: "Matikan GPU L4 otomatis begitu render selesai (hemat Compute Unit)"
+        required: true
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
+  schedule:
+    # Pemicu harian otomatis pukul 00:05 UTC (07:05 WIB)
+    - cron: "5 0 * * *"
+  push:
+    paths:
+      - "production_spec.yaml"
+      - "queue/topic_inbox.json"
+
+permissions:
+  contents: write
+
+jobs:
+  validate-and-dispatch-colab-batch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repositori Claymation
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12 & Node.js 22
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js 22 untuk Audit TypeScript Remotion
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Audit Spesifikasi YAML, Mesin Python, & Komponen React 12fps
+        run: |
+          pip install -q pyyaml
+          python3 -m py_compile pabrik_clay_v6_1.py claymation-film/scripts/init_project.py claymation-film/scripts/qa_script.py claymation-film/scripts/qa_clay.py
+          python3 claymation-film/scripts/init_project.py /tmp/ci_remotion_check uji_ci
+          cd /tmp/ci_remotion_check && npm install --include=dev --silent --no-audit --no-fund && ./node_modules/.bin/tsc --noEmit
+          echo "Audit TypeScript Remotion 12fps & Python V6.1 LULUS 100%!"
+
+      - name: Terbitkan Tiket Pemicu Batch Baru (`jobs/active_batch_job.yaml`)
+        run: |
+          CHANNELS="${{ github.event.inputs.channels || 'all' }}"
+          EPS="${{ github.event.inputs.episodes_per_channel || '3' }}"
+          DISC="${{ github.event.inputs.auto_disconnect || 'true' }}"
+          python3 scripts/dispatch_job.py \
+            --channels "$CHANNELS" \
+            --episodes-per-channel "$EPS" \
+            --export-scale "1" \
+            --concurrency 8 \
+            --auto-disconnect "$DISC" \
+            --trigger-source "${{ github.event_name }}"
+
+      - name: Commit & Push Tiket Pemicu ke Branch Main
+        run: |
+          git config user.name "ClayStudio Auto-Dispatcher"
+          git config user.email "actions@users.noreply.github.com"
+          git add jobs/active_batch_job.yaml queue/topic_inbox.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(trigger): dispatch claymation 12fps FHD batch [skip ci]"
+            git push
+          else
+            echo "Antrean sudah sinkron."
+          fi

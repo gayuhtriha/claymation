@@ -1,0 +1,11 @@
+// Format bingkai film claymation: "9:16" (default, Full HD 1080x1920) atau "16:9" (1920x1080).
+export type Format = "9:16" | "16:9";
+export const FORMAT = "9:16" as Format;
+export const W = FORMAT === "9:16" ? 1080 : 1920;
+export const H = FORMAT === "9:16" ? 1920 : 1080;
+export const FPS = 30;
+
+// Standar emas animasi stop-motion studio (Aardman / Laika & SKILL.md asli):
+// 12 jepretan pose per detik (12 fps sejati menggunakan kadens 3:2 presisi di atas kontainer 30 fps).
+export const STOP_FPS = 12;
+export const STOP_STEP = 2.5; // 30 / 12 = 2.5 frame per pose (bergantian 3 frame & 2 frame = tepat 12 pose/detik!)

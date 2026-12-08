@@ -1,0 +1,120 @@
+// Timeline cerita film claymation murni 12 fps (sesuai skill asli claymation-film):
+// Semua frame awal/akhir ditempel ke timestamp kata di voice/words.json (frame = Math.round(detik * FPS)).
+// Layar bersih tanpa teks/stiker vektor; mendukung klip I2V ("video"), deretan jepretan 12fps ("frames"), & keyframe makro ("still").
+import { FPS, STOP_FPS } from "./format";
+
+export type LightMood = "golden" | "studio";
+
+export type CamMove = {
+  scale0?: number;
+  scale1?: number;
+  x0?: number;
+  x1?: number;
+  y0?: number;
+  y1?: number;
+  rot0?: number;
+  rot1?: number;
+};
+
+export type ClayShot = {
+  id: number;
+  a: number;
+  b: number;
+  mode: "video" | "frames" | "still";
+  src: string;
+  frames?: string[]; // khusus mode "frames": daftar jepretan 12fps ["frames/s01/f0001.jpg", ...]
+  light: LightMood;
+  trimStart?: number;
+  playbackRate?: number;
+  stopFps?: number; // override fps stop-motion per shot (default STOP_FPS = 12 fps sejati!)
+  boil?: number;
+  cam?: CamMove;
+};
+
+export const TOTAL = 300;
+export const FLASH_AT = -100;
+export const XFADE: Record<number, number> = {};
+export const KICKS: [number, number][] = [];
+
+export const SHOTS: ClayShot[] = [
+  {
+    id: 1,
+    a: 0,
+    b: 120,
+    mode: "still",
+    src: "stills/s01.jpg",
+    light: "golden",
+    stopFps: 12,
+    cam: { scale0: 1.03, scale1: 1.13, x0: 0, x1: 0, y0: 12, y1: -12 },
+    boil: 0.95,
+  },
+  {
+    id: 2,
+    a: 120,
+    b: 300,
+    mode: "still",
+    src: "stills/s02.jpg",
+    light: "golden",
+    stopFps: 12,
+    cam: { scale0: 1.04, scale1: 1.15, x0: -16, x1: 16, y0: 4, y1: -10, rot0: -0.45, rot1: 0.45 },
+    boil: 0.95,
+  },
+];
+
+export const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+
+export const smootherstep = (u: number) => {
+  const t = clamp01(u);
+  return t * t * t * (t * (t * 6 - 15) + 10);
+};
+
+/** Indeks jepretan pose 12 fps sejati di dalam kontainer 30 fps (kadens 3:2 -> tepat 12 pose per 30 frame!). */
+export const poseIndexAt = (localFrame: number, stopFps = STOP_FPS) =>
+  stopFps >= FPS ? localFrame : Math.floor((Math.max(0, localFrame) * stopFps) / FPS);
+
+/** Nomor frame terkuantisasi mengikuti kadens 12 fps sejati. */
+export const steppedFrame = (localFrame: number, stopFps = STOP_FPS) =>
+  stopFps >= FPS ? localFrame : Math.floor((poseIndexAt(localFrame, stopFps) * FPS) / stopFps);
+
+export const hash01 = (n: number, salt = 0) => {
+  const x = Math.sin(n * 127.1 + salt * 311.7) * 43758.5453123;
+  return x - Math.floor(x);
+};
+
+export const clayShutterBrightness = (poseIdx: number, shotId: number, amp: number) =>
+  1.0 + (hash01(poseIdx * 13 + shotId * 71, 5) - 0.5) * 0.044 * amp;
+
+export const clayThumbSquash = (poseIdx: number, shotId: number, amp: number): [number, number] => {
+  const s = (hash01(poseIdx * 17 + shotId * 53, 9) - 0.5) * 0.007 * amp;
+  return [1.0 + s, 1.0 - s];
+};
+
+export const layersAt = (f: number): { shot: ClayShot; alpha: number }[] => {
+  const idx = SHOTS.findIndex((s) => f >= s.a && f < s.b);
+  const cur = SHOTS[idx >= 0 ? idx : SHOTS.length - 1];
+  const prev = idx > 0 ? SHOTS[idx - 1] : null;
+  const xf = XFADE[cur.id] ?? 0;
+  if (prev && xf > 0 && f - cur.a < xf) {
+    const sf = steppedFrame(f - cur.a, STOP_FPS);
+    return [
+      { shot: prev, alpha: 1 },
+      { shot: cur, alpha: smootherstep(sf / xf) },
+    ];
+  }
+  return [{ shot: cur, alpha: 1 }];
+};
+
+export const kickAt = (f: number): [number, number] => {
+  let kx = 0;
+  let ky = 0;
+  for (const [sec, amp] of KICKS) {
+    const df = f - Math.round(sec * FPS);
+    if (df >= 0 && df < 7) {
+      const decay = (1 - df / 7) ** 1.5;
+      const sign = df % 2 === 0 ? 1 : -1;
+      kx += sign * amp * decay;
+      ky += -sign * amp * 0.65 * decay;
+    }
+  }
+  return [kx, ky];
+};

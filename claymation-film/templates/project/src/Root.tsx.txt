@@ -1,0 +1,15 @@
+import React from "react";
+import { Composition } from "remotion";
+import { FilmShort, FILM_FRAMES, FILM_H, FILM_W } from "./videos/film/Film";
+import { FPS } from "./videos/film/format";
+
+export const RemotionRoot: React.FC = () => (
+  <Composition
+    id="Film"
+    component={FilmShort}
+    durationInFrames={FILM_FRAMES}
+    fps={FPS}
+    width={FILM_W}
+    height={FILM_H}
+  />
+);
