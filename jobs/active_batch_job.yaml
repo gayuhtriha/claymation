@@ -1,6 +1,6 @@
-job_id: clay-v61-20261208-194513
-triggered_at: '2026-12-08T19:45:13Z'
-triggered_by: initial_bootstrap
+job_id: clay-v61-20261208-194541
+triggered_at: '2026-12-08T19:45:41Z'
+triggered_by: workflow_dispatch
 status: READY_FOR_COLAB_L4
 spec_ref: production_spec.yaml
 fresh_topics_available:
