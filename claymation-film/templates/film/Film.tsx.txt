@@ -1,19 +1,22 @@
-// Komposisi Remotion utama untuk film claymation hybrid (klip I2V dan/atau animated stills makro).
+// Komposisi Remotion utama untuk film claymation hybrid (klip I2V dan/atau animated stills makro) + Subtitle Otomatis.
 // Seluruh tampilan dihitung deterministik dari nomor frame agar stills.js dan render per potongan selalu konsisten.
 import React, { useMemo } from "react";
 import { AbsoluteFill, Img, OffthreadVideo, getInputProps, staticFile, useCurrentFrame } from "remotion";
+import { AutoSubtitles, WordItem } from "./AutoSubtitles";
 import { FPS, H, STOP_STEP, W } from "./format";
 import { ClayShot, FLASH_AT, LightMood, TOTAL, hash01, kickAt, layersAt, smootherstep, steppedFrame } from "./story";
+import wordsData from "./words.json";
 
 export const FILM_FRAMES = TOTAL;
 export { W as FILM_W, H as FILM_H };
 
-type LookToggles = { grade: boolean; vignette: boolean; grain: boolean; boil: boolean };
+type LookToggles = { grade: boolean; vignette: boolean; grain: boolean; boil: boolean; subtitles: boolean };
 const getToggles = (): LookToggles => ({
   grade: true,
   vignette: true,
   grain: true,
   boil: true,
+  subtitles: true,
   ...((getInputProps() as { look?: Partial<LookToggles> }).look ?? {}),
 });
 
@@ -46,7 +49,7 @@ const ShotLayer: React.FC<{ shot: ClayShot; alpha: number; f: number; look: Look
   const rot = (c.rot0 ?? 0) + ((c.rot1 ?? 0) - (c.rot0 ?? 0)) * u;
 
   // Micro-jitter stop-motion (clay boil halus antar jepretan)
-  const boilAmp = look.boil ? (shot.boil ?? (shot.mode === "still" ? 0.7 : 0.25)) : 0;
+  const boilAmp = look.boil ? (shot.boil ?? (shot.mode === "still" ? 0.7 : 0.28)) : 0;
   const stepIdx = Math.floor(local / Math.max(1, step));
   const jx = boilAmp * (hash01(stepIdx + shot.id * 97, 1) - 0.5) * 2.4;
   const jy = boilAmp * (hash01(stepIdx + shot.id * 97, 2) - 0.5) * 2.4;
@@ -119,6 +122,8 @@ export const FilmShort: React.FC = () => {
           }}
         />
       )}
+
+      {look.subtitles && <AutoSubtitles f={f} words={wordsData as WordItem[]} />}
 
       {flash > 0 && <AbsoluteFill style={{ background: "#fff9ee", opacity: flash }} />}
     </AbsoluteFill>

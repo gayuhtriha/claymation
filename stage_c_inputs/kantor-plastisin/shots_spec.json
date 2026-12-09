@@ -1,0 +1,68 @@
+[
+  {
+    "id": 1,
+    "keyframe": "s01.jpg",
+    "clip_name": "s01.mp4",
+    "a": 0,
+    "b": 191,
+    "dur_sec": 6.37,
+    "num_frames": 49,
+    "seed": 4101,
+    "prompt": "Authentic handcrafted stop-motion claymation motion at 12fps tactile cadence, slight handmade micro-jitter in clay surfaces. The clay office woman Alya holds her cheeks in surprised reaction while the clay boss Pak Hendra leans slightly forward squinting through his brass wire glasses at the paper list on the wooden desk, miniature wire desk fan turning gently. Maintain exact clay fingerprint swirls, grey knit wool vest, wooden desk grain, and warm golden-hour bokeh. No morphing, no melting fingers, no fast camera whips, no text."
+  },
+  {
+    "id": 2,
+    "keyframe": "s02.jpg",
+    "clip_name": "s02.mp4",
+    "a": 191,
+    "b": 435,
+    "dur_sec": 8.13,
+    "num_frames": 57,
+    "seed": 4102,
+    "prompt": "Authentic handcrafted stop-motion claymation motion at 12fps tactile cadence, slight handmade micro-jitter in clay surfaces. The sculpted chunky clay index finger taps twice gently onto the red clay circle on the textured paper checklist on the weathered wooden desk beside a miniature wooden pencil. Maintain exact wood grain, clay thumb impressions, and shallow macro bokeh. No morphing, no melting fingers, no fast camera whips, no text."
+  },
+  {
+    "id": 3,
+    "keyframe": "s03.jpg",
+    "clip_name": "s03.mp4",
+    "a": 435,
+    "b": 584,
+    "dur_sec": 4.97,
+    "num_frames": 49,
+    "seed": 4103,
+    "prompt": "Authentic handcrafted stop-motion claymation motion at 12fps tactile cadence, slight handmade micro-jitter in clay surfaces. Two sculpted clay hands gently pull open the brass clasp of the empty miniature brown leather coin purse while translucent sculpted silicone steam curls sway gently above the ceramic coffee mug on the wooden desk. Maintain exact clay fingerprint details, leather stitching, and warm macro bokeh. No morphing, no melting fingers, no text."
+  },
+  {
+    "id": 4,
+    "keyframe": "s04.jpg",
+    "clip_name": "s04.mp4",
+    "a": 584,
+    "b": 730,
+    "dur_sec": 4.87,
+    "num_frames": 49,
+    "seed": 4104,
+    "prompt": "Authentic handcrafted stop-motion claymation motion at 12fps tactile cadence, slight handmade micro-jitter in clay surfaces. Two sculpted clay hands gently place and adjust a floral-carved miniature wooden keepsake box onto the wooden office desk next to the steaming ceramic mug. Maintain exact carved wood relief, clay fingernails, and creamy golden bokeh. No morphing, no melting fingers, no text."
+  },
+  {
+    "id": 5,
+    "keyframe": "s05.jpg",
+    "clip_name": "s05.mp4",
+    "a": 730,
+    "b": 913,
+    "dur_sec": 6.1,
+    "num_frames": 49,
+    "seed": 4105,
+    "prompt": "Authentic handcrafted stop-motion claymation motion at 12fps tactile cadence, slight handmade micro-jitter in clay surfaces. The clay boss Pak Hendra smiles warmly under his thick sculpted mustache while his clay fingers gently touch the rim of his fine brass wire glasses, nodding happily toward the carved wooden box on the desk. Maintain exact grey knit wool vest, clay skin fingerprint texture, and warm studio bokeh. No morphing, no melting fingers, no text."
+  },
+  {
+    "id": 6,
+    "keyframe": "s06.jpg",
+    "clip_name": "s06.mp4",
+    "a": 913,
+    "b": 1056,
+    "dur_sec": 4.77,
+    "num_frames": 49,
+    "seed": 4106,
+    "prompt": "Authentic handcrafted stop-motion claymation motion at 12fps tactile cadence, slight handmade micro-jitter in clay surfaces. The clay office woman Alya and clay boss Pak Hendra smile warmly and nod side by side behind the wooden desk with the floral-carved wooden keepsake box and ceramic mug in front of them. Maintain exact clay faces, knit vest, beige blazer, and warm golden rim light. No morphing, no melting fingers, no text."
+  }
+]
