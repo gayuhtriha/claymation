@@ -1,50 +1,30 @@
-// Komposisi Remotion utama untuk film claymation hybrid murni 12 fps (sesuai skill asli claymation-film):
-// - Tanpa overlay teks/caption/stiker vektor di layar.
-// - Memakai kadens 3:2 presisi (`poseIndexAt(local, 12)`) sehingga di dalam video 30 fps tercipta tepat 12 pose/detik!
+// Komposisi Remotion utama untuk film claymation hybrid (klip I2V dan/atau animated stills makro).
+// Seluruh tampilan dihitung deterministik dari nomor frame agar stills.js dan render per potongan selalu konsisten.
 import React, { useMemo } from "react";
 import { AbsoluteFill, Img, OffthreadVideo, getInputProps, staticFile, useCurrentFrame } from "remotion";
-import { FPS, H, STOP_FPS, W } from "./format";
-import {
-  ClayShot,
-  FLASH_AT,
-  LightMood,
-  TOTAL,
-  clayShutterBrightness,
-  clayThumbSquash,
-  hash01,
-  kickAt,
-  layersAt,
-  poseIndexAt,
-  smootherstep,
-  steppedFrame,
-} from "./story";
+import { FPS, H, STOP_STEP, W } from "./format";
+import { ClayShot, FLASH_AT, LightMood, TOTAL, hash01, kickAt, layersAt, smootherstep, steppedFrame } from "./story";
 
 export const FILM_FRAMES = TOTAL;
 export { W as FILM_W, H as FILM_H };
 
-type LookToggles = { grade: boolean; vignette: boolean; grain: boolean; boil: boolean; shutterFlicker: boolean };
+type LookToggles = { grade: boolean; vignette: boolean; grain: boolean; boil: boolean };
 const getToggles = (): LookToggles => ({
   grade: true,
   vignette: true,
   grain: true,
   boil: true,
-  shutterFlicker: true,
   ...((getInputProps() as { look?: Partial<LookToggles> }).look ?? {}),
 });
 
-const buildGradeFilter = (light: LightMood, brightnessMul: number, enabled: boolean): string | undefined => {
-  if (!enabled) {
-    return brightnessMul !== 1.0 ? `brightness(${brightnessMul.toFixed(4)})` : undefined;
-  }
-  if (light === "golden") {
-    return `contrast(1.05) saturate(1.09) sepia(0.06) brightness(${(1.01 * brightnessMul).toFixed(4)})`;
-  }
-  return `contrast(1.04) saturate(1.05) brightness(${(1.02 * brightnessMul).toFixed(4)})`;
+const GRADE_FILTER: Record<LightMood, string> = {
+  golden: "contrast(1.04) saturate(1.08) sepia(0.06) brightness(1.01)",
+  studio: "contrast(1.03) saturate(1.04) brightness(1.02)",
 };
 
 const VIGNETTE_BG: Record<LightMood, string> = {
-  golden: "radial-gradient(ellipse at center, rgba(0,0,0,0) 52%, rgba(36,20,8,0.32) 100%)",
-  studio: "radial-gradient(ellipse at center, rgba(0,0,0,0) 56%, rgba(20,18,24,0.24) 100%)",
+  golden: "radial-gradient(ellipse at center, rgba(0,0,0,0) 54%, rgba(36,20,8,0.28) 100%)",
+  studio: "radial-gradient(ellipse at center, rgba(0,0,0,0) 58%, rgba(20,18,24,0.20) 100%)",
 };
 
 const ShotLayer: React.FC<{ shot: ClayShot; alpha: number; f: number; look: LookToggles }> = ({
@@ -55,55 +35,40 @@ const ShotLayer: React.FC<{ shot: ClayShot; alpha: number; f: number; look: Look
 }) => {
   const local = Math.max(0, f - shot.a);
   const dur = Math.max(1, shot.b - shot.a);
-  const sFps = shot.stopFps ?? STOP_FPS;
-  const poseIdx = poseIndexAt(local, sFps);
-  const sf = steppedFrame(local, sFps);
-
-  // Pergerakan kamera meja miniatur terkuantisasi tepat 12 kali per detik
+  const step = shot.step ?? STOP_STEP;
+  const sf = steppedFrame(local, step);
   const u = smootherstep(sf / Math.max(1, dur - 1));
-  const pxScale = Math.min(W, H) / 1080;
 
   const c = shot.cam ?? {};
-  const scale = (c.scale0 ?? 1.04) + ((c.scale1 ?? 1.14) - (c.scale0 ?? 1.04)) * u;
-  const x = ((c.x0 ?? 0) + ((c.x1 ?? 0) - (c.x0 ?? 0)) * u) * pxScale;
-  const y = ((c.y0 ?? 0) + ((c.y1 ?? 0) - (c.y0 ?? 0)) * u) * pxScale;
+  const scale = (c.scale0 ?? 1.02) + ((c.scale1 ?? 1.08) - (c.scale0 ?? 1.02)) * u;
+  const x = (c.x0 ?? 0) + ((c.x1 ?? 0) - (c.x0 ?? 0)) * u;
+  const y = (c.y0 ?? 0) + ((c.y1 ?? 0) - (c.y0 ?? 0)) * u;
   const rot = (c.rot0 ?? 0) + ((c.rot1 ?? 0) - (c.rot0 ?? 0)) * u;
 
-  // Clay-boil taktil + efek tekan jempol mikro tepat mengikuti 12 pose/detik
-  const defaultBoil = shot.mode === "still" ? 0.95 : 0.42;
-  const boilAmp = look.boil ? (shot.boil ?? defaultBoil) : 0;
-  const jx = boilAmp * (hash01(poseIdx + shot.id * 97, 1) - 0.5) * 7.0 * pxScale;
-  const jy = boilAmp * (hash01(poseIdx + shot.id * 97, 2) - 0.5) * 7.0 * pxScale;
-  const jrot = boilAmp * (hash01(poseIdx + shot.id * 97, 3) - 0.5) * 0.72;
-  const [sqX, sqY] = look.boil ? clayThumbSquash(poseIdx, shot.id, boilAmp) : [1, 1];
-  const shutterMul = look.shutterFlicker ? clayShutterBrightness(poseIdx, shot.id, Math.max(0.45, boilAmp)) : 1.0;
+  // Micro-jitter stop-motion (clay boil halus antar jepretan)
+  const boilAmp = look.boil ? (shot.boil ?? (shot.mode === "still" ? 0.7 : 0.25)) : 0;
+  const stepIdx = Math.floor(local / Math.max(1, step));
+  const jx = boilAmp * (hash01(stepIdx + shot.id * 97, 1) - 0.5) * 2.4;
+  const jy = boilAmp * (hash01(stepIdx + shot.id * 97, 2) - 0.5) * 2.4;
+  const jrot = boilAmp * (hash01(stepIdx + shot.id * 97, 3) - 0.5) * 0.24;
 
-  const [kxRaw, kyRaw] = kickAt(f);
-  const kx = kxRaw * pxScale;
-  const ky = kyRaw * pxScale;
-
-  const transform = `translate3d(${(x + jx + kx).toFixed(2)}px, ${(y + jy + ky).toFixed(2)}px, 0) scale(${(
-    scale * sqX
-  ).toFixed(4)}, ${(scale * sqY).toFixed(4)}) rotate(${(rot + jrot).toFixed(3)}deg)`;
+  const [kx, ky] = kickAt(f);
+  const transform = `translate3d(${(x + jx + kx).toFixed(2)}px, ${(y + jy + ky).toFixed(2)}px, 0) scale(${scale.toFixed(
+    4
+  )}) rotate(${(rot + jrot).toFixed(3)}deg)`;
 
   const startFrom = Math.round((shot.trimStart ?? 0) * FPS);
   const rate = shot.playbackRate ?? 1.0;
-
-  // Mode "frames": ambil pose ke-poseIdx (tepat 12 foto per detik di dalam stream 30fps!)
-  const hasFrameSeq = shot.mode === "frames" && Array.isArray(shot.frames) && shot.frames.length > 0;
-  const activeFrameSrc = hasFrameSeq
-    ? shot.frames![Math.min(shot.frames!.length - 1, poseIdx)]
-    : shot.src;
 
   return (
     <AbsoluteFill
       style={{
         opacity: alpha,
         overflow: "hidden",
-        filter: buildGradeFilter(shot.light, shutterMul, look.grade),
+        filter: look.grade ? GRADE_FILTER[shot.light] : undefined,
       }}
     >
-      <AbsoluteFill style={{ transform, transformOrigin: "50% 52%" }}>
+      <AbsoluteFill style={{ transform, transformOrigin: "50% 50%" }}>
         {shot.mode === "video" ? (
           <OffthreadVideo
             src={staticFile(shot.src)}
@@ -114,7 +79,7 @@ const ShotLayer: React.FC<{ shot: ClayShot; alpha: number; f: number; look: Look
           />
         ) : (
           <Img
-            src={staticFile(activeFrameSrc)}
+            src={staticFile(shot.src)}
             style={{ width: "100%", height: "100%", objectFit: "cover" }}
           />
         )}
@@ -132,9 +97,8 @@ export const FilmShort: React.FC = () => {
   const look = useMemo(getToggles, []);
   const layers = layersAt(f);
   const flash = f >= FLASH_AT && f < FLASH_AT + 4 ? [1, 0.72, 0.4, 0.16][f - FLASH_AT] : 0;
-  const poseGlobal = poseIndexAt(f, STOP_FPS);
-  const grainShiftX = Math.round((hash01(poseGlobal, 7) - 0.5) * 64);
-  const grainShiftY = Math.round((hash01(poseGlobal, 11) - 0.5) * 64);
+  const grainShiftX = Math.round((hash01(steppedFrame(f, STOP_STEP), 7) - 0.5) * 60);
+  const grainShiftY = Math.round((hash01(steppedFrame(f, STOP_STEP), 11) - 0.5) * 60);
 
   return (
     <AbsoluteFill style={{ background: "#1b140e" }}>
@@ -145,11 +109,11 @@ export const FilmShort: React.FC = () => {
       {look.grain && (
         <AbsoluteFill
           style={{
-            opacity: 0.055,
+            opacity: 0.045,
             mixBlendMode: "overlay",
             pointerEvents: "none",
             backgroundImage:
-              "radial-gradient(rgba(255,245,230,0.88) 0.7px, transparent 0.7px), radial-gradient(rgba(40,25,15,0.78) 0.7px, transparent 0.7px)",
+              "radial-gradient(rgba(255,245,230,0.85) 0.6px, transparent 0.6px), radial-gradient(rgba(40,25,15,0.75) 0.6px, transparent 0.6px)",
             backgroundSize: "5px 5px",
             backgroundPosition: `${grainShiftX}px ${grainShiftY}px, ${grainShiftX + 2}px ${grainShiftY + 3}px`,
           }}

@@ -1,109 +1,99 @@
-// Timeline cerita film claymation murni 12 fps (sesuai skill asli claymation-film):
+// Timeline cerita film claymation: ganti seluruh isi SHOTS, XFADE, FLASH_AT, KICKS, dan TOTAL per film.
 // Semua frame awal/akhir ditempel ke timestamp kata di voice/words.json (frame = Math.round(detik * FPS)).
-// Layar bersih tanpa teks/stiker vektor; mendukung klip I2V ("video"), deretan jepretan 12fps ("frames"), & keyframe makro ("still").
-import { FPS, STOP_FPS } from "./format";
+import { FPS, STOP_STEP } from "./format";
 
 export type LightMood = "golden" | "studio";
 
 export type CamMove = {
   scale0?: number;
   scale1?: number;
-  x0?: number;
+  x0?: number; // pergeseran horizontal dalam px desain (basis sisi pendek 1080)
   x1?: number;
-  y0?: number;
+  y0?: number; // pergeseran vertikal dalam px desain
   y1?: number;
-  rot0?: number;
+  rot0?: number; // rotasi derajat halus (-1.5 .. 1.5)
   rot1?: number;
 };
 
 export type ClayShot = {
   id: number;
-  a: number;
-  b: number;
-  mode: "video" | "frames" | "still";
-  src: string;
-  frames?: string[]; // khusus mode "frames": daftar jepretan 12fps ["frames/s01/f0001.jpg", ...]
+  a: number; // frame awal inklusif
+  b: number; // frame akhir eksklusif
+  mode: "video" | "still";
+  src: string; // path relatif di dalam folder public/, misal "clips/s01.mp4" atau "stills/s01.jpg"
   light: LightMood;
-  trimStart?: number;
-  playbackRate?: number;
-  stopFps?: number; // override fps stop-motion per shot (default STOP_FPS = 12 fps sejati!)
-  boil?: number;
+  trimStart?: number; // detik mulai klip video (khusus mode "video")
+  playbackRate?: number; // kecepatan klip video (default 1.0)
+  step?: number; // override STOP_STEP per shot (default STOP_STEP)
+  boil?: number; // intensitas micro-jitter stop-motion (0..1.5; default 0.7 untuk still, 0.25 untuk video)
   cam?: CamMove;
 };
 
-export const TOTAL = 300;
-export const FLASH_AT = -100;
-export const XFADE: Record<number, number> = {};
+// Contoh kerangka 2 shot (ganti dengan timing film Anda):
+export const TOTAL = 300; // 10 detik contoh
+export const FLASH_AT = -100; // set ke frame tertentu jika ingin kilat putih 4 frame setelah hook
+export const XFADE: Record<number, number> = {
+  // contoh: 2: 10 (crossfade 10 frame masuk ke shot id 2 saat pindah tempat/waktu)
+};
+// Guncangan benturan: [waktu_detik, kekuatan_px]
 export const KICKS: [number, number][] = [];
 
 export const SHOTS: ClayShot[] = [
   {
     id: 1,
     a: 0,
-    b: 120,
+    b: 150,
     mode: "still",
     src: "stills/s01.jpg",
     light: "golden",
-    stopFps: 12,
-    cam: { scale0: 1.03, scale1: 1.13, x0: 0, x1: 0, y0: 12, y1: -12 },
-    boil: 0.95,
+    cam: { scale0: 1.03, scale1: 1.11, x0: 0, x1: 0, y0: 8, y1: -8 },
+    boil: 0.75,
   },
   {
     id: 2,
-    a: 120,
+    a: 150,
     b: 300,
     mode: "still",
     src: "stills/s02.jpg",
     light: "golden",
-    stopFps: 12,
-    cam: { scale0: 1.04, scale1: 1.15, x0: -16, x1: 16, y0: 4, y1: -10, rot0: -0.45, rot1: 0.45 },
-    boil: 0.95,
+    cam: { scale0: 1.05, scale1: 1.13, x0: -10, x1: 10, y0: 0, y1: -6, rot0: -0.35, rot1: 0.35 },
+    boil: 0.75,
   },
 ];
 
 export const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
-
 export const smootherstep = (u: number) => {
   const t = clamp01(u);
   return t * t * t * (t * (t * 6 - 15) + 10);
 };
 
-/** Indeks jepretan pose 12 fps sejati di dalam kontainer 30 fps (kadens 3:2 -> tepat 12 pose per 30 frame!). */
-export const poseIndexAt = (localFrame: number, stopFps = STOP_FPS) =>
-  stopFps >= FPS ? localFrame : Math.floor((Math.max(0, localFrame) * stopFps) / FPS);
+/** Kuantisasi nomor frame untuk ritme stop-motion (on twos / on threes). */
+export const steppedFrame = (f: number, step = STOP_STEP) =>
+  step <= 1 ? f : Math.floor(f / step) * step;
 
-/** Nomor frame terkuantisasi mengikuti kadens 12 fps sejati. */
-export const steppedFrame = (localFrame: number, stopFps = STOP_FPS) =>
-  stopFps >= FPS ? localFrame : Math.floor((poseIndexAt(localFrame, stopFps) * FPS) / stopFps);
-
+/** Hash deterministik 0..1 untuk micro-jitter clay boil antar frame terkuantisasi. */
 export const hash01 = (n: number, salt = 0) => {
   const x = Math.sin(n * 127.1 + salt * 311.7) * 43758.5453123;
   return x - Math.floor(x);
 };
 
-export const clayShutterBrightness = (poseIdx: number, shotId: number, amp: number) =>
-  1.0 + (hash01(poseIdx * 13 + shotId * 71, 5) - 0.5) * 0.044 * amp;
-
-export const clayThumbSquash = (poseIdx: number, shotId: number, amp: number): [number, number] => {
-  const s = (hash01(poseIdx * 17 + shotId * 53, 9) - 0.5) * 0.007 * amp;
-  return [1.0 + s, 1.0 - s];
-};
-
+/** Lapisan shot yang aktif pada frame f (1 shot normal, 2 shot saat crossfade). */
 export const layersAt = (f: number): { shot: ClayShot; alpha: number }[] => {
   const idx = SHOTS.findIndex((s) => f >= s.a && f < s.b);
   const cur = SHOTS[idx >= 0 ? idx : SHOTS.length - 1];
   const prev = idx > 0 ? SHOTS[idx - 1] : null;
   const xf = XFADE[cur.id] ?? 0;
   if (prev && xf > 0 && f - cur.a < xf) {
-    const sf = steppedFrame(f - cur.a, STOP_FPS);
+    const a = smootherstep((f - cur.a) / xf);
     return [
       { shot: prev, alpha: 1 },
-      { shot: cur, alpha: smootherstep(sf / xf) },
+      { shot: cur, alpha: a },
     ];
   }
   return [{ shot: cur, alpha: 1 }];
 };
 
+/** Guncangan benturan bolak-balik selama 7 frame. */
 export const kickAt = (f: number): [number, number] => {
   let kx = 0;
   let ky = 0;

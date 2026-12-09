@@ -1,26 +1,30 @@
 // Render film panjang per potongan (bisa dilanjutkan kalau terputus), gabungkan, lalu mux dengan audio.
+// Skala: 0.5 = preview cepat, 1 = 1080p, 4/3 = 2K final (1440x2560 / 2560x1440).
 import { bundle } from "@remotion/bundler";
-import { renderMedia, selectComposition } from "@remotion/renderer";
+import { ensureBrowser, renderMedia, selectComposition } from "@remotion/renderer";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const [out = "out/final.mp4", scaleArg = "1", chunkArg = "1800"] = process.argv.slice(2);
+const [out = "out/final.mp4", scaleArg = "4/3", chunkArg = "1800"] = process.argv.slice(2);
 const scale = scaleArg === "4/3" || scaleArg.startsWith("1.33") ? 4 / 3 : Number(scaleArg);
 const chunk = Number(chunkArg);
 const id = process.env.FILM_COMP || "Film";
-const conc = Math.max(1, Math.min(8, Number(process.env.FILM_CONCURRENCY) || Math.max(2, os.cpus().length)));
-const glBackend = process.platform === "linux" ? "swangle" : "angle";
+const isLinux = process.platform === "linux";
+const glBackend = isLinux ? "swangle" : "angle";
 const chromeOpts = { gl: glBackend, enableMultiProcessOnLinux: true, disableWebSecurity: true };
+const conc = Math.max(1, Math.min(6, Number(process.env.FILM_CONCURRENCY) || Math.max(2, Math.floor(os.cpus().length / 2))));
 
-const tmp = process.env.TEMP_DIR || (fs.existsSync("D:/") ? "D:/remotion-tmp" : null);
-if (tmp) { fs.mkdirSync(tmp, { recursive: true }); process.env.TEMP = process.env.TMP = tmp; }
+const tmp = process.env.TEMP_DIR || (fs.existsSync("D:/") ? "D:/remotion-tmp" : path.join(os.tmpdir(), "remotion-tmp"));
+fs.mkdirSync(tmp, { recursive: true });
+process.env.TEMP = process.env.TMP = tmp;
 
+await ensureBrowser();
 const serveUrl = await bundle({ entryPoint: path.resolve("src/index.ts"), publicDir: path.resolve("public") });
 const composition = await selectComposition({ serveUrl, id, chromiumOptions: chromeOpts, timeoutInMilliseconds: 90000 });
 const total = Math.min(composition.durationInFrames, Number(process.env.FILM_MAXFRAMES || Infinity));
-console.log(`${id}: ${composition.width}x${composition.height}, ${total} frame, skala ${scale.toFixed(4)}, concurrency ${conc}, gl=${glBackend}`);
+console.log(`${id}: ${composition.width}x${composition.height}, ${total} frame, skala ${scale.toFixed(4)}, gl=${glBackend}, concurrency=${conc}`);
 
 const dir = path.join(path.dirname(out), "_chunks");
 fs.mkdirSync(dir, { recursive: true });
@@ -42,7 +46,7 @@ for (let a = 0, k = 0; a < total; a += chunk, k++) {
     muted: true,
     concurrency: conc,
     chromiumOptions: chromeOpts,
-    timeoutInMilliseconds: 120000,
+    timeoutInMilliseconds: 240000,
   });
   fs.renameSync(p + ".part.mp4", p);
   console.log(`  potongan ${k} (${a}-${b}) selesai dalam ${((Date.now() - t0) / 1000).toFixed(1)} dtk`);

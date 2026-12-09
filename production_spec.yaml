@@ -1,20 +1,18 @@
 # ==============================================================================
-# CLAYMATION STUDIO V6.1.6 — AUTHORITATIVE PRODUCTION SPECIFICATION (YAML)
-# Disusun langsung dari SKILL.md (claymation-film V6.1), studio_config.json,
-# dan topic_inbox.json terbaru sebagai referensi tunggal produksi Google Colab GPU.
+# CLAYMATION FILM — CLEAN BASE-SKILL SPECIFICATION (V1.0 FROM SCRATCH)
+# Disesuaikan langsung dari base skill asli `claymation-film.zip` (Nov 30)
+# dipadukan dengan arsitektur eksekusi headless Google Colab L4 bebas error.
 # ==============================================================================
 
 studio:
-  name: "ClayStudio Pure Macro Stop-Motion"
-  version: "6.1.6"
-  updated_at: "2026-12-09T19:45:00+07:00"
-  execution_backend: "google_colab_cli_headless_l4"
-  auto_disconnect_gpu_on_finish: true   # Wajib matikan VM GPU detik itu juga begitu render selesai (0.00 CU/jam)
-  auto_daily_cron_render: false         # Ubah ke true bila ingin cron 07:05 WIB otomatis menyewa GPU setiap pagi
+  name: "Claymation Film Base-Skill Studio"
+  version: "1.0.0-base-skill"
+  auto_disconnect_gpu_on_finish: true
+  auto_daily_cron_render: false
 
 headless_automation:
   cli_package: "google-colab-cli"
-  auth_strategy: "adc"                  # Membaca GitHub Secret COLAB_ADC_JSON (4 scope resmi tanpa blokir OAuth)
+  auth_strategy: "adc"
   preferred_gpu: "L4"
   fallback_gpus:
     - "A100"
@@ -23,107 +21,16 @@ headless_automation:
   max_stall_sec: 1200
   request_timeout_sec: 60
   delivery_mode: "github_releases_native_api"
-  sync_drive_via_gemini_schedule: true
 
 render_spec:
   format: "9:16"
-  width: 1080
-  height: 1920
-  export_scale: "1"                     # Terkunci Full HD 1080x1920
-  canvas_fps: 30
-  stop_motion_fps: 12                   # Standar 12 fps sejati (kadens 3:2 di React Film.tsx + Native 12fps Cinema Engine)
-  stop_motion_pulldown: "3:2"
-  screen_overlays: false                # Wajib 0 teks/caption/stiker vektor di layar (sesuai SKILL.md awal)
-  remotion_version: "4.0.539"
-  film_concurrency: 8                   # Memanfaatkan penuh RAM & vCPU mesin Colab
+  base_width: 1080
+  base_height: 1920
+  export_scale: "4/3"                   # Sesuai SKILL.md asli: 2K 1440x2560 bilangan bulat (+ salinan Drive FHD <7MB)
+  fps: 30
+  stop_step: 2                          # Sesuai format.ts asli: STOP_STEP = 2 (15 fps on twos tactile stop-motion)
+  screen_overlays: false                # Wajib 0 teks/caption/stiker di layar
 
-visual_dna:
-  style_lock_en: >-
-    Photorealistic handcrafted stop-motion claymation diorama, macro miniature photography,
-    tactile modeling clay with subtle fingerprint impressions and thumb-sculpted imperfections,
-    mixed-media miniature props (weathered wood grain, woven fabric, fine metal wire, glossy resin droplets),
-    warm golden-hour rim lighting with soft studio fill, shallow depth of field with creamy macro bokeh,
-    85mm macro lens look, rich earthy warm color palette, filmic natural grain, no text, no watermark.
-  negative_prompt_en: >-
-    smooth glossy plastic CGI, 3D video game render, cel-shaded, black ink outlines, anime, 2D cartoon,
-    crochet cylinder, paper cutout, extra fingers, melting clay, distorted hands, modern digital particles,
-    subtitles, text overlay, watermark, split screen, harsh neon
-  reference_assets:
-    character_hands: "claymation-film/assets/ref-character-hands.jpg"
-    macro_diorama: "claymation-film/assets/ref-macro-diorama.jpg"
-  keyframe_engine:
-    cloud_priority: "gemini_active_image_with_ref"
-    local_l4_fallback: "SG161222/RealVisXL_V4.0"
-    local_l4_secondary: "stabilityai/stable-diffusion-xl-base-1.0"
-    steps: 26
-    guidance_scale: 6.5
-    scheduler: "DPMSolverMultistepScheduler_Karras"
-    forbid_sdxl_turbo_4step: true
-  i2v_motion_engine:
-    primary_l4: "stabilityai/stable-video-diffusion-img2vid-xt"
-    fallback_mode: "tactile_12fps_multipose"
-    quantized_fps: 12
-
-narrative_and_audio_gates:
-  formula: "8-beat macro claymation storytelling + 95% standalone fresh topic + 5% universe callback"
-  shots_per_video_min: 8
-  shots_per_video_max: 12
-  shot_duration_target_sec: "3.2 - 4.5"
-  cut_sync_rule: "0-2 frames before keyword in voice/words.json (hard cuts + FLASH_AT + 7-frame KICKS)"
-  min_qa_script_score: 85
-  max_qa_visual_issues: 0
-  female_voice_lock:
-    - "Aoede"
-    - "Leda"
-  audio_mix:
-    preserve_original_vo_gain: true
-    music_offset_below_vo_lu: -8.0
-    word_ducking_db: -3.0
-    comedy_silence_gate_sec: 1.15
-    sfx_offset_below_vo_lu: -14.0
-    true_peak_ceiling_dbtp: -1.2
-
-batch_default:
-  mode: "headless_colab_cli"
-  channels: "all"
-  episodes_per_channel: 3               # Sample evaluasi: 6 niche x 3 video = 18 video Full HD 12fps
-  drive_studio_root: "/content/drive/MyDrive/ClayStudio_V52"
-  drive_output_subfolder: "Sample_18_V6_1_PureClay_12fps"
-
-channels:
-  - slug: "kantor-plastisin"
-    name: "Kantor Plastisin"
-    lead: "Alya"
-    cameo: "Pak Hendra"
-    voices: { lead: "Aoede", cameo: "Orus" }
-    light: "golden"
-  - slug: "kotak-pamali"
-    name: "Kotak Pamali"
-    lead: "Laras"
-    cameo: "Mbah Darmi"
-    voices: { lead: "Aoede", cameo: "Leda" }
-    light: "golden"
-  - slug: "tubuh-mini"
-    name: "Tubuh Mini"
-    lead: "Dokter Nara"
-    cameo: "Kapten Jantung"
-    voices: { lead: "Leda", cameo: "Puck" }
-    light: "golden"
-  - slug: "dapur-clay"
-    name: "Dapur Clay"
-    lead: "Bu Sari"
-    cameo: "Raka"
-    voices: { lead: "Leda", cameo: "Puck" }
-    light: "golden"
-  - slug: "warung-ekonomi"
-    name: "Warung Ekonomi"
-    lead: "Kang Budi"
-    cameo: "Bu RT Susi"
-    voices: { lead: "Puck", cameo: "Aoede" }
-    light: "golden"
-  - slug: "sejarah-nusantara"
-    name: "Sejarah Nusantara"
-    lead: "Nakhoda Dara"
-    cameo: "Ki Lontar"
-    voices: { lead: "Aoede", cameo: "Charon" }
-    light: "golden"
+default_job:
+  topic: "Mengapa Ratu Lebah Baru Dikurung dengan Sumbat Gula di Kotak Kayu Kecil Sebelum Diterima Koloni"
+  voice_name: "Aoede"

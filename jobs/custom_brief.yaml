@@ -1,9 +1,0 @@
-# Contoh berkas pemicu brief otomatis (`jobs/custom_brief.yaml`).
-# Setiap kali berkas ini diperbarui & di-push ke branch `main`, GitHub Actions otomatis
-# membangunkan GPU L4 Google Colab lewat `google-colab-cli`, merender video 12fps Full HD,
-# menerbitkan berkas `.mp4` ke halaman GitHub Releases, dan mematikan GPU L4 begitu selesai.
-
-channels: "kantor-plastisin"
-episodes_per_channel: 1
-custom_topic: ""
-notes: "Ubah berkas ini atau tambahkan jobs/custom_scripts/<slug>.json untuk langsung memicu produksi headless tanpa buka Colab."

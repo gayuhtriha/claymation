@@ -23,7 +23,7 @@ def copy_tree_strip_txt(src_dir, dst_dir):
             shutil.copy2(os.path.join(root, fn), os.path.join(out_dir, out_name))
 
 
-for sub in [f"src/videos/{name}", "voice", "audio/out", "scripts", "public/clips", "public/frames", "public/stills", "out"]:
+for sub in [f"src/videos/{name}", "voice", "audio/out", "scripts", "public/clips", "public/stills", "out"]:
     os.makedirs(os.path.join(dest, sub), exist_ok=True)
 
 copy_tree_strip_txt(os.path.join(skill_dir, "templates", "project"), dest)
