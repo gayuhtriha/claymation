@@ -165,6 +165,7 @@ def main():
     if gemini_key:
         os.environ["GEMINI_API_KEY"] = gemini_key
     os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+    os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
 
     gh_token = (job_env.get("GITHUB_TOKEN") or "").strip()
     owner_repo = job_env["OWNER_REPO"]

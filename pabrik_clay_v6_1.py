@@ -519,8 +519,14 @@ def get_hq_clay_image_pipe():
                 use_safetensors=True,
             )
             pipe.scheduler = DPMSolverMultistepScheduler.from_config(pipe.scheduler.config, use_karras_sigmas=True)
-            pipe.enable_vae_slicing()
-            pipe.enable_vae_tiling()
+            if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_slicing"):
+                pipe.vae.enable_slicing()
+            elif hasattr(pipe, "enable_vae_slicing"):
+                pipe.enable_vae_slicing()
+            if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_tiling"):
+                pipe.vae.enable_tiling()
+            elif hasattr(pipe, "enable_vae_tiling"):
+                pipe.enable_vae_tiling()
             pipe.enable_model_cpu_offload()
             pipe.set_progress_bar_config(disable=True)
             _SDXL_HQ_PIPE = pipe
@@ -530,7 +536,10 @@ def get_hq_clay_image_pipe():
             try:
                 pipe = AutoPipelineForText2Image.from_pretrained(mid, torch_dtype=torch.float16, use_safetensors=True)
                 pipe.scheduler = DPMSolverMultistepScheduler.from_config(pipe.scheduler.config, use_karras_sigmas=True)
-                pipe.enable_vae_slicing()
+                if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_slicing"):
+                    pipe.vae.enable_slicing()
+                elif hasattr(pipe, "enable_vae_slicing"):
+                    pipe.enable_vae_slicing()
                 pipe.enable_model_cpu_offload()
                 pipe.set_progress_bar_config(disable=True)
                 _SDXL_HQ_PIPE = pipe
@@ -630,7 +639,11 @@ def get_local_l4_i2v_pipe():
         print("  [GPU L4 Stop-Motion I2V] Memuat `Lightricks/LTX-Video` (bfloat16) untuk menggerakkan boneka plastisin...")
         pipe = LTXImageToVideoPipeline.from_pretrained("Lightricks/LTX-Video", torch_dtype=torch.bfloat16)
         pipe.enable_model_cpu_offload()
-        pipe.vae.enable_tiling()
+        if hasattr(pipe, 'vae') and hasattr(pipe.vae, 'enable_tiling'):
+            try:
+                pipe.vae.enable_tiling()
+            except Exception:
+                pass
         pipe.set_progress_bar_config(disable=True)
         _I2V_PIPE, _I2V_KIND = pipe, "ltx"
         return _I2V_PIPE, _I2V_KIND
