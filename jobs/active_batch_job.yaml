@@ -1,6 +1,6 @@
-job_id: clay-v61-20261209-110250
-triggered_at: '2026-12-09T11:02:50Z'
-triggered_by: schedule
+job_id: clay-v61-20261209-115435
+triggered_at: '2026-12-09T11:54:35Z'
+triggered_by: workflow_dispatch
 status: READY_FOR_COLAB_L4
 spec_ref: production_spec.yaml
 custom_topic: ''
@@ -13,7 +13,7 @@ fresh_topics_available:
   sejarah-nusantara: 4
 parameters:
   channels: all
-  episodes_per_channel: 3
+  episodes_per_channel: 1
   export_scale: '1'
   resolution: 1080x1920
   stop_motion_fps: 12
