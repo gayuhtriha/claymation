@@ -60,7 +60,7 @@ starts = [s for i, s in enumerate(starts) if i == 0 or s - starts[i - 1] > 15]
 for i in range(len(starts) - 1):
     a, b = starts[i], starts[i + 1]
     picks = [min(n - 1, int(a + (b - a) * k / 6 + 2)) for k in range(6)]
-    sel = "+".join(rf"eq(n\,{p})" for p in picks)
+    sel = "+".join(f"eq(n\,{p})" for p in picks)
     tile = "3x2" if vw >= vh else "6x1"
     subprocess.run(
         ["ffmpeg", "-v", "error", "-y", "-i", video, "-vf", f"select='{sel}',scale={480 if vw >= vh else 270}:-1,tile={tile}:padding=4",

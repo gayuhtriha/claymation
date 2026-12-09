@@ -1,7 +1,0 @@
-__pycache__/
-*.py[cod]
-node_modules/
-.env
-out/
-_chunks/
-.DS_Store

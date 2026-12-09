@@ -1,9 +1,12 @@
-# Claymation Film Studio (Pure Base-Skill Edition V1.0)
+# Claymation Film Studio (Pure Original Skill + 6 Niche, Karakter, & Cerita)
 
-Pipeline produksi film cerita **macro photorealistic claymation Full HD (`1080x1920`)** berbasis 100% base skill asli `claymation-film`:
-1. **Alur Visual 2 Tahap (`references/gaya-claymation.md`)**:
-   - **Tahap A**: Storyboard Grid 4-Panel (`2x2`) terkondisi gambar referensi asli (`assets/ref-character-hands.jpg` & `assets/ref-macro-diorama.jpg`).
-   - **Tahap B**: Key Frame 1-Panel `9:16` (`public/stills/s01.jpg`..`s08.jpg`) terkondisi Grid `2x2` agar karakter, pakaian mixed-media, dan set meja diorama konsisten.
-   - **Tahap C**: Gerak Stop-Motion I2V berprompt (`public/clips/sNN.mp4` via `Lightricks/LTX-Video` di L4) + `Film.tsx` `STOP_STEP = 2` (15 fps *on twos*).
-2. **Audio Orisinal (`references/audio.md`)**: Gain VO asli utuh, musik tema hangat 8 birama (`Lv - 8 LUFS` + ducking `-3 dB` + silence gate foley), foley miniatur `clay_foley.py` (`Lv - 14 LUFS`), limiter `-1.2 dBTP`.
-3. **Eksekusi Headless Google Colab L4 Bebas Error**: Menggunakan `google-colab-cli` (`--auth=adc`) + pemantauan langsung lewat GitHub Releases API (bebas kedaluwarsa token 20 menit `colab download`) dan pemutus GPU ganda otomatis (`0.00 CU/jam`).
+Repositori ini mengikuti **100% alur produksi murni `claymation-film`** (Full HD `1080x1920` `skala 1`, `STOP_STEP = 2` stop-motion *on twos*, tanpa teks/label di layar) tanpa tambahan model atau skrip non-referensi:
+
+1. **Referensi Niche, Karakter, & Cerita**: `claymation-film/references/niche-karakter-cerita.md` dan `queue/` (`topic_inbox.json`, `continuity_ledger.json`).
+2. **Alur Produksi Original (`claymation-film/SKILL.md`)**:
+   - **Tahap 1**: `SCRIPT.md` (formula 8-beat `references/kamera-cerita.md`) + `voice/voice.wav` -> `python scripts/stt.py voice/voice.wav voice/words.json id`.
+   - **Tahap 2**: `python claymation-film/scripts/init_project.py <proyek> <nama>` -> `npm install && npx tsc --noEmit`.
+   - **Tahap 3**: `VISUAL_BIBLE.md` + `PROMPTS.md` (`references/gaya-claymation.md` dengan acuan `assets/ref-macro-diorama.jpg` & `assets/ref-character-hands.jpg`: Tahap A Storyboard Grid `2x2`, Tahap B Key Frame 1-Panel `public/stills/`, Tahap C Prompt I2V `public/clips/`).
+   - **Tahap 4 & 5**: `story.ts` + `Film.tsx` -> cek lembar kontak `node scripts/stills.js out/r1/v_ <frames> 0.5`.
+   - **Tahap 6**: Musik tema 8-birama & foley miniatur Python (`cd audio && python film_audio.py`).
+   - **Tahap 7 & 8**: Preview, audit `python -I scripts/qa_clay.py`, dan render final Full HD `1080x1920` (`node scripts/render.js out/<Nama>_FHD.mp4 1`).

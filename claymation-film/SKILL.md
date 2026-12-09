@@ -5,7 +5,7 @@ description: >-
   bertekstur sidik jari, material mixed-media kayu/kain/kawat/madu, lensa makro bokeh dangkal, cahaya golden hour
   hangat, ritme stop-motion 12-15 fps) dengan alur Hybrid AI Visual (Bible karakter & diorama + prompt storyboard
   4-panel + prompt Image-to-Video atau animated stills) yang dirakit presisi ke voice-over menggunakan Remotion,
-  musik & SFX hasil sintesis Python, QA otomatis, dan ekspor MP4 2K (9:16 default atau 16:9, durasi sampai 10 menit).
+  musik & SFX hasil sintesis Python, QA otomatis, dan ekspor MP4 Full HD 1080x1920 (9:16 default atau 16:9, skala 1; mendukung 2K skala 4/3, durasi sampai 10 menit).
   Gunakan skill ini setiap kali user ingin membuat video claymation, claymotion, clay animation, stop-motion tanah
   liat, storyboard miniatur diorama, atau melampirkan VO/naskah untuk dijadikan film claymation 2K, meskipun user
   tidak menyebut nama skill ini. Seluruh komunikasi dengan user memakai Bahasa Indonesia.
@@ -40,7 +40,7 @@ grading studio hangat, ritme stop-motion, musik orisinal + SFX sintetis, QA per 
   berbicara; SFX bus di (LUFS VO - 14); limiter look-ahead -1.2 dBTP.
 - **Fakta & riset:** Untuk cerita edukasi/sejarah/sains, semua fakta dan lelucon harus berbasis fakta nyata (catat
   sumber di `SCRIPT.md`).
-- **Ekspor final 2K:** Skala tepat `4/3` (`1.3333333333333333`) agar resolusi 1440x2560 / 2560x1440 bilangan bulat.
+- **Ekspor final Full HD (1080p):** Gunakan skala `1` (`1080x1920` pada `9:16` atau `1920x1080` pada `16:9`). Jika diminta 2K, gunakan skala tepat `4/3` (`1.3333333333333333`).
 - **Simpan & catat progres:** Perbarui `NOTES.md` di folder proyek setelah setiap tahap selesai. Setelah naskah dan
   Visual Bible disetujui, kerjakan tahap perakitan langsung tanpa bertanya berulang di setiap langkah kecil.
 
@@ -158,15 +158,15 @@ python -I scripts/qa_clay.py out/preview.mp4 out/qa_preview out/shots.json
 3. Periksa `out/qa_preview/qa.json` dan seluruh lembar kontak `shotNNN.jpg` untuk menangkap frame hitam/putih,
    klip macet (beku >= 15 frame), loncatan tak terduga (pop), atau drift sinkronisasi audio.
 
-### 8. Render Final 2K & Serah Terima
+### 8. Render Final Full HD & Serah Terima
 
-1. Jalankan render final 2K per potongan 1 menit (aman dilanjutkan jika terhenti, otomatis mux `audio/out/mix.wav`):
+1. Jalankan render final Full HD `1080x1920` (`skala 1`) per potongan 1 menit (aman dilanjutkan jika terhenti, otomatis mux `audio/out/mix.wav`; ganti `1` dengan `4/3` hanya jika diminta 2K):
 
 ```bash
-node scripts/render.js out/<Nama>_2K.mp4 4/3
+node scripts/render.js out/<Nama>_FHD.mp4 1
 ```
 
-2. Jalankan `scripts/qa_clay.py` ulang pada file final 2K.
+2. Jalankan `scripts/qa_clay.py` ulang pada file final Full HD.
 3. Serahkan lokasi file final, ringkasan shot, laporan QA/loudness, dan perbarui `NOTES.md`. Tawarkan pembersihan
    folder temp bundle (`D:/remotion-tmp/remotion-webpack-bundle-*`) hanya setelah user menyetujui hasil akhir.
 
@@ -189,9 +189,4 @@ node scripts/render.js out/<Nama>_2K.mp4 4/3
 - `references/audio.md` - Sintesis musik, foley organik miniatur (`clay_foley.py`), ducking VO, dan standar mix.
 - `references/jebakan.md` - Masalah teknis yang pernah terjadi (Remotion, ffmpeg, faster-whisper, AI drift, QA) dan
   solusinya.
-
-## Eksekusi Otomatis Headless Google Colab L4 (`scripts/colab_base_pipeline.py`)
-
-Saat dijalankan otomatis tanpa browser di GPU Google Colab L4:
-- Tetap jalankan **Alur Visual 2 Tahap** (`Tahap A: Storyboard Grid 2x2` terkondisi `assets/ref-character-hands.jpg` & `assets/ref-macro-diorama.jpg` -> `Tahap B: Key Frame 1-Panel 9:16` terkondisi Grid 2x2 -> `Tahap C: Klip I2V 1 aksi lambat` dengan `Lightricks/LTX-Video` / `Veo` yang dinormalisasi H.264 `yuv420p` 30fps). Jangan pernah memakai model potret SDXL 77-token (`RealVisXL`) atau pergeseran piksel `np.roll`.
-- Di Ubuntu 24.04 (`noble`) headless, pasang pustaka Chromium `libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 libgbm1 libasound2t64` dan gunakan `gl: "swangle"` pada `scripts/render.js` serta `scripts/stills.js` untuk mengekspor MP4 Full HD `1080x1920` (`scale = 1`, tajam 1:1 sesuai kanvas `format.ts`).
+- `references/niche-karakter-cerita.md` - Daftar 6 niche resmi, profil Character Lock & Set Lock, variasi kostum, serta antrean cerita menarik 8-beat.
