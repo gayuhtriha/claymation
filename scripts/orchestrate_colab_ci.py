@@ -206,9 +206,15 @@ def upload_release_file(owner_repo: str, release_id: int, token: str, local_p: P
         return json.loads(resp.read().decode("utf-8")).get("browser_download_url", "")
 
 
-def run_colab(args: list, env: dict, check: bool = True, capture: bool = True) -> subprocess.CompletedProcess:
+def run_colab(args: list, env: dict, check: bool = True, capture: bool = True, timeout_sec: int = 90) -> subprocess.CompletedProcess:
     cmd = ["colab", "--auth=adc"] + args
-    res = subprocess.run(cmd, env=env, text=True, capture_output=capture, check=False)
+    try:
+        res = subprocess.run(cmd, env=env, text=True, capture_output=capture, check=False, timeout=timeout_sec)
+    except subprocess.TimeoutExpired as te:
+        print(f"[colab TIMEOUT after {timeout_sec}s] Killing spinning CLI process: {' '.join(args)}", flush=True)
+        if check:
+            raise
+        return subprocess.CompletedProcess(cmd, returncode=124, stdout=te.stdout or "", stderr=f"TimeoutExpired({timeout_sec}s)")
     if check and res.returncode != 0:
         print(f"[colab ERROR exit={res.returncode}] cmd={' '.join(args)}", flush=True)
         if res.stdout:
@@ -362,72 +368,59 @@ def main():
         launch_res = run_colab(["exec", "-s", session_name, "-f", str(launcher_py)], colab_env, check=True)
         print(f"=== [4/6] Worker Latar Belakang Berjalan di GPU {allocated_gpu}: {(launch_res.stdout or '').strip()} ===", flush=True)
 
-        poller_py = runner_tmp / "poll_daemon.py"
         offset = 0
         consecutive_poll_errors = 0
         poll_interval = int(spec.get("headless_automation", {}).get("poll_interval_sec", 20))
+        local_log_snap = runner_tmp / "remote_worker.log"
+        local_status_snap = runner_tmp / "remote_worker_status.json"
 
         while True:
             time.sleep(poll_interval)
-            poller_py.write_text(
-                "import json, os\n"
-                f"off = {offset}\n"
-                "chunk = ''\n"
-                "if os.path.exists('/content/worker.log'):\n"
-                "    with open('/content/worker.log', 'rb') as f:\n"
-                "        f.seek(off)\n"
-                "        data = f.read(65536)\n"
-                "        off += len(data)\n"
-                "        chunk = data.decode('utf-8', errors='replace')\n"
-                "st = {}\n"
-                "if os.path.exists('/content/worker_status.json'):\n"
-                "    try:\n"
-                "        st = json.loads(open('/content/worker_status.json', encoding='utf-8').read())\n"
-                "    except Exception:\n"
-                "        st = {}\n"
-                "pid_alive = True\n"
-                "if os.path.exists('/content/worker.pid'):\n"
-                "    try:\n"
-                "        os.kill(int(open('/content/worker.pid').read().strip()), 0)\n"
-                "    except OSError:\n"
-                "        pid_alive = False\n"
-                "print('POLL_JSON:' + json.dumps({'offset': off, 'chunk': chunk, 'status': st, 'pid_alive': pid_alive}))\n",
-                encoding="utf-8",
+            dl_log = run_colab(
+                ["download", "-s", session_name, "/content/worker.log", str(local_log_snap)],
+                colab_env,
+                check=False,
+                timeout_sec=45,
             )
-            poll_res = run_colab(["exec", "-s", session_name, "-f", str(poller_py)], colab_env, check=False)
-            if poll_res.returncode != 0:
+            dl_st = run_colab(
+                ["download", "-s", session_name, "/content/worker_status.json", str(local_status_snap)],
+                colab_env,
+                check=False,
+                timeout_sec=45,
+            )
+
+            if dl_log.returncode != 0 and dl_st.returncode != 0:
                 consecutive_poll_errors += 1
-                err_txt = ((poll_res.stdout or "") + " " + (poll_res.stderr or "")).strip()
-                print(f"  [Poll Retry {consecutive_poll_errors}/6] {err_txt[:180]}", flush=True)
-                if consecutive_poll_errors >= 6:
-                    raise RuntimeError("Koneksi ke sesi Colab GPU terputus 6 kali berturut-turut.")
+                err_txt = ((dl_st.stdout or "") + " " + (dl_st.stderr or "")).strip()
+                print(f"  [REST Poll Retry {consecutive_poll_errors}/8] {err_txt[:180]}", flush=True)
+                if consecutive_poll_errors >= 8:
+                    raise RuntimeError("Koneksi REST ke sesi Colab GPU gagal 8 kali berturut-turut.")
                 continue
 
             consecutive_poll_errors = 0
-            marker_line = ""
-            for ln in (poll_res.stdout or "").splitlines():
-                if ln.startswith("POLL_JSON:"):
-                    marker_line = ln[len("POLL_JSON:") :]
-            if not marker_line:
-                continue
+            if local_log_snap.exists():
+                raw_bytes = local_log_snap.read_bytes()
+                if len(raw_bytes) > offset:
+                    new_txt = raw_bytes[offset:].decode("utf-8", errors="replace")
+                    offset = len(raw_bytes)
+                    sys.stdout.write(new_txt)
+                    if not new_txt.endswith("\n"):
+                        sys.stdout.write("\n")
+                    sys.stdout.flush()
 
-            pdata = json.loads(marker_line)
-            offset = int(pdata.get("offset", offset))
-            if pdata.get("chunk"):
-                sys.stdout.write(pdata["chunk"])
-                if not pdata["chunk"].endswith("\n"):
-                    sys.stdout.write("\n")
-                sys.stdout.flush()
+            st = {}
+            if local_status_snap.exists():
+                try:
+                    st = json.loads(local_status_snap.read_text(encoding="utf-8"))
+                except Exception:
+                    st = {}
 
-            st = pdata.get("status") or {}
             state = st.get("state", "RUNNING")
             if state == "COMPLETED":
                 print("=== [5/6] Worker Colab Melaporkan COMPLETED! Menarik Ledger & Ringkasan... ===", flush=True)
                 break
             if state == "FAILED":
                 raise RuntimeError(f"Produksi di VM Colab gagal: {st.get('message')}")
-            if not pdata.get("pid_alive") and state != "COMPLETED":
-                raise RuntimeError("Proses worker di VM Colab berhenti tak terduga sebelum COMPLETED.")
 
         summary_local = runner_tmp / "worker_summary.json"
         run_colab(["download", "-s", session_name, "/content/clay_headless_studio/continuity_ledger.json", str(repo_root / "queue/continuity_ledger.json")], colab_env, check=True)

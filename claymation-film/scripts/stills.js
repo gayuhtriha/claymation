@@ -1,8 +1,4 @@
 // Still frame + lembar kontak untuk cek tampilan.
-// Pakai (dari folder proyek): node scripts/stills.js out/r1/v_ 40,240,560 0.5
-//   argumen: <prefix keluaran> <daftar frame dipisah koma> [skala, default 0.5]
-//   env FILM_COMP = id komposisi (default "Film"), FILM_ENTRY = entry lain (sandbox), FILM_PROPS = JSON inputProps,
-//   TEMP_DIR = folder temp di drive besar (default D:/remotion-tmp kalau ada, kalau tidak temp sistem).
 import { bundle } from "@remotion/bundler";
 import { renderStill, selectComposition } from "@remotion/renderer";
 import { execFileSync } from "node:child_process";
@@ -16,16 +12,28 @@ if (!prefix || !frames) { console.error("pakai: node scripts/stills.js <prefix> 
 const id = process.env.FILM_COMP || "Film";
 const entry = path.resolve(process.env.FILM_ENTRY || "src/index.ts");
 const inputProps = process.env.FILM_PROPS ? JSON.parse(process.env.FILM_PROPS) : {};
+const glBackend = process.platform === "linux" ? "swangle" : "angle";
+const chromeOpts = { gl: glBackend, enableMultiProcessOnLinux: true, disableWebSecurity: true };
+
 fs.mkdirSync(path.dirname(prefix), { recursive: true });
 const serveUrl = await bundle({ entryPoint: entry, publicDir: path.resolve("public") });
-const composition = await selectComposition({ serveUrl, id, inputProps, chromiumOptions: { gl: "angle" } });
+const composition = await selectComposition({ serveUrl, id, inputProps, chromiumOptions: chromeOpts, timeoutInMilliseconds: 90000 });
 const files = [];
 for (const f of frames.split(",").map(Number)) {
   const output = `${prefix}${String(f).padStart(5, "0")}.jpg`;
   const t0 = Date.now();
-  await renderStill({ serveUrl, composition, frame: Math.min(f, composition.durationInFrames - 1), output, imageFormat: "jpeg", jpegQuality: 90,
-    scale: Number(scale), inputProps, chromiumOptions: { gl: "angle" }, timeoutInMilliseconds: 240000,
-    onBrowserLog: (l) => { if (l.type === "error" && !l.text.includes("404")) console.log("[browser]", l.text.slice(0, 300)); } });
+  await renderStill({
+    serveUrl,
+    composition,
+    frame: Math.min(f, composition.durationInFrames - 1),
+    output,
+    imageFormat: "jpeg",
+    jpegQuality: 90,
+    scale: Number(scale),
+    inputProps,
+    chromiumOptions: chromeOpts,
+    timeoutInMilliseconds: 90000,
+  });
   files.push(output);
   console.log("still", f, "->", output, ((Date.now() - t0) / 1000).toFixed(1) + "s");
 }

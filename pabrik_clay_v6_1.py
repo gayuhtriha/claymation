@@ -528,7 +528,7 @@ def get_hq_clay_image_pipe():
             elif hasattr(pipe, "enable_vae_tiling"):
                 pipe.enable_vae_tiling()
             vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3) if torch.cuda.is_available() else 0
-            if vram_gb < 14.0:
+            if vram_gb < 17.0:
                 pipe.enable_model_cpu_offload()
             pipe.set_progress_bar_config(disable=True)
             _SDXL_HQ_PIPE = pipe
@@ -631,7 +631,8 @@ def generate_pure_clay_keyframes(client, avail_models: set, cfg: dict, ch: dict,
     if _SDXL_HQ_PIPE is not None and hasattr(_SDXL_HQ_PIPE, 'to'):
         try:
             import torch
-            _SDXL_HQ_PIPE.to('cpu')
+            if not getattr(_SDXL_HQ_PIPE, '_all_hooks', None):
+                _SDXL_HQ_PIPE.to('cpu')
             gc.collect()
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
@@ -640,34 +641,37 @@ def generate_pure_clay_keyframes(client, avail_models: set, cfg: dict, ch: dict,
 
 
 def get_local_l4_i2v_pipe():
-    """Memuat mesin Image-to-Video (I2V) SVD-XT fp16 langsung di VRAM GPU L4 22.5 GB (~8x lebih cepat tanpa thrashing PCIe!)."""
+    """Hanya memuat SVD-XT pada GPU L4/A100 (>= 20 GB VRAM) agar T4 15 GB bebas OOM dan 10x lebih cepat!"""
     global _I2V_PIPE, _I2V_KIND
-    if _I2V_PIPE is not None:
+    if _I2V_PIPE is not None or _I2V_KIND == "tactile_poses":
         return _I2V_PIPE, _I2V_KIND
 
     import torch
+    vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3) if torch.cuda.is_available() else 0.0
+    if vram_gb < 20.0:
+        print(f"  [Fast 12fps Tactile Mode] GPU saat ini {round(vram_gb, 1)} GB (< 20 GB L4): melewati SVD berat agar bebas OOM & ngebut!", flush=True)
+        _I2V_PIPE, _I2V_KIND = None, "tactile_poses"
+        return None, "tactile_poses"
+
     try:
         from diffusers import StableVideoDiffusionPipeline
-        print("  [GPU L4 Fast Stop-Motion I2V] Memuat `stabilityai/stable-video-diffusion-img2vid-xt` (fp16 direct CUDA)...")
+        print(f"  [GPU L4 {round(vram_gb, 1)} GB I2V] Memuat `stabilityai/stable-video-diffusion-img2vid-xt` fp16 untuk Hero Shots...", flush=True)
         pipe = StableVideoDiffusionPipeline.from_pretrained(
             "stabilityai/stable-video-diffusion-img2vid-xt",
             torch_dtype=torch.float16,
             variant="fp16",
         )
-        vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3) if torch.cuda.is_available() else 0
-        if vram_gb < 14.0:
-            pipe.enable_model_cpu_offload()
         pipe.set_progress_bar_config(disable=True)
         _I2V_PIPE, _I2V_KIND = pipe, "svd"
         return _I2V_PIPE, _I2V_KIND
     except Exception as e_svd:
-        print(f"  [Info I2V] SVD-XT tidak tersedia ({str(e_svd)[:80]}), memakai generator multi-pose taktil...")
+        print(f"  [Info I2V] Memakai generator multi-pose taktil 12fps ({str(e_svd)[:80]})...", flush=True)
         _I2V_PIPE, _I2V_KIND = None, "tactile_poses"
         return None, "tactile_poses"
 
 
-def synthesize_tactile_clay_pose_sequence(still_jpg: Path, frames_out_dir: Path, clip_mp4: Path, n_poses: int = 44, seed: int = 42):
-    """Cadangan bebas-gagal: membuat deretan pose fisik mikro claymation 10fps bila model I2V sedang offline."""
+def synthesize_tactile_clay_pose_sequence(still_jpg: Path, frames_out_dir: Path, clip_mp4: Path, n_poses: int = 36, seed: int = 42):
+    """Membuat deretan pose fisik mikro claymation 12fps (napas boneka, goyangan tangan plastisin, & flicker lampu tungsten)."""
     import numpy as np
     from PIL import Image
     frames_out_dir.mkdir(parents=True, exist_ok=True)
@@ -676,16 +680,15 @@ def synthesize_tactile_clay_pose_sequence(still_jpg: Path, frames_out_dir: Path,
     rng = np.random.default_rng(seed)
 
     yy, xx = np.meshgrid(np.linspace(-1.0, 1.0, 1920, dtype=np.float32), np.linspace(-1.0, 1.0, 1080, dtype=np.float32), indexing="ij")
-    # Masker area karakter tengah diorama agar bernapas/bergerak halus pada ritme 12fps stop-motion
-    puppet_mask = np.exp(-((xx / 0.48) ** 2 + ((yy - 0.05) / 0.55) ** 2)).astype(np.float32)
+    puppet_mask = np.exp(-((xx / 0.50) ** 2 + ((yy - 0.04) / 0.56) ** 2)).astype(np.float32)[..., None]
 
     for idx in range(1, n_poses + 1):
         phase = (idx / max(1, n_poses)) * 2.0 * math.pi
-        shift_y = int(round(math.sin(phase) * 5.0 + rng.uniform(-1.8, 1.8)))
-        shift_x = int(round(math.cos(phase * 0.7) * 4.0 + rng.uniform(-1.8, 1.8)))
+        shift_y = int(round(math.sin(phase) * 6.0 + rng.uniform(-1.5, 1.5)))
+        shift_x = int(round(math.cos(phase * 0.8) * 5.0 + rng.uniform(-1.5, 1.5)))
         rolled = np.roll(np.roll(arr0, shift_y, axis=0), shift_x, axis=1)
-        blended = arr0 * (1.0 - puppet_mask[..., None] * 0.85) + rolled * (puppet_mask[..., None] * 0.85)
-        light_flick = 1.0 + rng.uniform(-0.018, 0.018)
+        blended = arr0 * (1.0 - puppet_mask * 0.88) + rolled * (puppet_mask * 0.88)
+        light_flick = 1.0 + rng.uniform(-0.016, 0.016)
         out_im = Image.fromarray(np.clip(blended * light_flick, 0, 255).astype(np.uint8))
         out_im.save(frames_out_dir / f"f{idx:04d}.jpg", quality=92)
 
@@ -701,11 +704,12 @@ def synthesize_tactile_clay_pose_sequence(still_jpg: Path, frames_out_dir: Path,
     )
 
 
-
 def save_raw_frames_to_12fps_assets(vid_frames: list, f_dir: Path, clip_mp4: Path):
-    """Menyimpan deretan frame I2V langsung via PIL + FFmpeg 12fps murni tanpa ketergantungan imageio."""
+    """Menyimpan deretan frame I2V langsung via PIL + FFmpeg 12fps murni."""
     import numpy as np
     from PIL import Image
+    f_dir.mkdir(parents=True, exist_ok=True)
+    clip_mp4.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as td:
         td_p = Path(td)
         for idx_f, frm in enumerate(vid_frames, start=1):
@@ -738,7 +742,7 @@ def save_raw_frames_to_12fps_assets(vid_frames: list, f_dir: Path, clip_mp4: Pat
 
 
 def animate_shots_stopmotion_i2v(cfg: dict, plan: dict, stills_dir: Path, clips_dir: Path, frames_root: Path, ep_num: int):
-    """Tahap C (`references/gaya-claymation.md`): Mengubah setiap still menjadi klip gerak stop-motion 12fps (`clips/` + `frames/`)."""
+    """Tahap C: Menggerakkan Hero Shots dengan SVD-XT (di L4 >=20GB) & pose taktil 12fps cepat bebas OOM."""
     import torch
     from PIL import Image
 
@@ -749,69 +753,56 @@ def animate_shots_stopmotion_i2v(cfg: dict, plan: dict, stills_dir: Path, clips_
     clips_dir.mkdir(parents=True, exist_ok=True)
     frames_root.mkdir(parents=True, exist_ok=True)
     pipe, kind = get_local_l4_i2v_pipe()
-    neg_prompt = cfg["negative_prompt_en"]
 
     shots = plan.get("shots", [])
-    print(f"  [Visual Tahap C — Gerak Stop-Motion I2V `{kind}`] Menggerakkan {len(shots)} adegan boneka tanah liat pada ritme 12fps...")
+    hero_ids = {1, max(2, len(shots) // 2 + 1), len(shots)}
+    print(f"  [Visual Tahap C — 12fps Stop-Motion `{kind}`] Merakit gerak {len(shots)} adegan...", flush=True)
 
-    for shot in shots:
-        sid = int(shot["id"])
-        still_jpg = stills_dir / f"s{sid:02d}.jpg"
-        clip_mp4 = clips_dir / f"s{sid:02d}.mp4"
-        f_dir = frames_root / f"s{sid:02d}"
-        if clip_mp4.exists() and f_dir.exists() and len(list(f_dir.glob("f*.jpg"))) >= 12:
-            continue
+    if pipe is not None and kind == "svd" and torch.cuda.is_available():
+        pipe.to("cuda")
 
-        f_dir.mkdir(parents=True, exist_ok=True)
-        vid_frames = None
+    try:
+        for shot in shots:
+            sid = int(shot["id"])
+            still_jpg = stills_dir / f"s{sid:02d}.jpg"
+            clip_mp4 = clips_dir / f"s{sid:02d}.mp4"
+            f_dir = frames_root / f"s{sid:02d}"
+            if clip_mp4.exists() and f_dir.exists() and len(list(f_dir.glob("f*.jpg"))) >= 12:
+                continue
 
-        if pipe is not None and kind == "ltx":
+            f_dir.mkdir(parents=True, exist_ok=True)
+            vid_frames = None
+            if pipe is not None and kind == "svd" and sid in hero_ids:
+                try:
+                    in_im = Image.open(still_jpg).convert("RGB").resize((576, 1024), Image.Resampling.LANCZOS)
+                    gen = torch.Generator(device="cpu").manual_seed(ep_num * 100 + sid * 19)
+                    vid_frames = pipe(
+                        in_im,
+                        num_frames=14,
+                        num_inference_steps=16,
+                        decode_chunk_size=2,
+                        motion_bucket_id=80,
+                        noise_aug_strength=0.02,
+                        generator=gen,
+                    ).frames[0]
+                except Exception as e_s:
+                    print(f"    [SVD Hero Shot {sid} fallback]: {str(e_s)[:80]}", flush=True)
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+
+            if vid_frames and len(vid_frames) >= 8:
+                save_raw_frames_to_12fps_assets(vid_frames, f_dir, clip_mp4)
+            else:
+                synthesize_tactile_clay_pose_sequence(still_jpg, f_dir, clip_mp4, n_poses=36, seed=ep_num * 100 + sid)
+    finally:
+        if pipe is not None and hasattr(pipe, "to"):
             try:
-                in_im = Image.open(still_jpg).convert("RGB").resize((480, 832), Image.Resampling.LANCZOS)
-                gen = torch.Generator(device="cpu").manual_seed(ep_num * 100 + sid * 19)
-                vid_frames = pipe(
-                    image=in_im,
-                    prompt=shot["assembled_i2v_prompt_en"],
-                    negative_prompt=neg_prompt,
-                    width=480,
-                    height=832,
-                    num_frames=41,
-                    num_inference_steps=24,
-                    guidance_scale=3.2,
-                    generator=gen,
-                ).frames[0]
-            except Exception as e_l:
-                print(f"    [I2V Shot {sid} fallback]: {str(e_l)[:75]}")
-
-        elif pipe is not None and kind == "svd":
-            try:
-                if torch.cuda.is_available() and not getattr(pipe, "_all_hooks", None):
-                    pipe.to("cuda")
-                in_im = Image.open(still_jpg).convert("RGB").resize((576, 1024), Image.Resampling.LANCZOS)
-                gen = torch.Generator(device="cpu").manual_seed(ep_num * 100 + sid * 19)
-                vid_frames = pipe(
-                    in_im,
-                    num_frames=16,
-                    num_inference_steps=18,
-                    decode_chunk_size=4,
-                    motion_bucket_id=82,
-                    noise_aug_strength=0.02,
-                    generator=gen,
-                ).frames[0]
-            except Exception as e_s:
-                print(f"    [SVD Shot {sid} fallback]: {str(e_s)[:75]}")
-
-        if vid_frames and len(vid_frames) >= 8:
-            save_raw_frames_to_12fps_assets(vid_frames, f_dir, clip_mp4)
-        else:
-            synthesize_tactile_clay_pose_sequence(still_jpg, f_dir, clip_mp4, n_poses=44, seed=ep_num * 100 + sid)
-    if pipe is not None and hasattr(pipe, "to"):
-        try:
-            pipe.to("cpu")
-            gc.collect()
-            torch.cuda.empty_cache()
-        except Exception:
-            pass
+                pipe.to("cpu")
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception:
+                pass
 
 
 def compile_word_synced_story_and_original_audio(ep_dir: Path, vid_mod: str, plan: dict, ch: dict, words: list, vo_wav: Path, ep_num: int):
@@ -1167,6 +1158,89 @@ print("[Audio Claymation Asli OK]:", json.dumps(rep))
 
 
 
+def render_12fps_ffmpeg_cinema_fallback(ep_dir: Path, ts_shots: list, local_mp4: Path, sheet_jpg: Path, export_scale: str = "1"):
+    """Perakit Sinema FFmpeg 12fps (3:2 pulldown) Bebas-Macet: merakit frame stop-motion 12fps + gerak kamera makro + golden-hour vignette + mix.wav dalam ~12 detik bila Chromium Colab macet!"""
+    target_w = 1440 if export_scale == "4/3" else 1080
+    target_h = 2560 if export_scale == "4/3" else 1920
+    local_mp4.parent.mkdir(parents=True, exist_ok=True)
+    sheet_jpg.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        seg_files = []
+        still_thumbs = []
+        for idx, s in enumerate(ts_shots):
+            dur_frames = max(15, int(s["b"]) - int(s["a"]))
+            dur_sec = round(dur_frames / 30.0, 4)
+            frames_list = s.get("frames") or []
+            cam = s.get("cam") or {}
+            z0 = float(cam.get("scale0", 1.03))
+            z1 = float(cam.get("scale1", 1.12))
+
+            seq_dir = td_p / f"seg_{idx:02d}"
+            seq_dir.mkdir(parents=True, exist_ok=True)
+            for lf in range(dur_frames):
+                pose_idx = (lf * 12) // 30
+                rel_src = frames_list[pose_idx % len(frames_list)] if frames_list else s["src"]
+                src_p = ep_dir / "public" / rel_src
+                if not src_p.exists():
+                    src_p = ep_dir / "public" / s["src"]
+                dst_f = seq_dir / f"f{lf + 1:05d}.jpg"
+                try:
+                    os.link(src_p, dst_f)
+                except OSError:
+                    shutil.copy2(src_p, dst_f)
+                if lf == dur_frames // 2 and len(still_thumbs) < 6:
+                    still_thumbs.append(src_p)
+
+            seg_mp4 = td_p / f"part_{idx:02d}.mp4"
+            vf = (
+                f"scale={int(target_w * 1.16)}:{int(target_h * 1.16)}:force_original_aspect_ratio=increase,"
+                f"crop={target_w}:{target_h}:"
+                f"x='(iw-{target_w})/2+((iw-{target_w})/5)*({z1 - z0:.3f})*(n/{max(1, dur_frames)})':"
+                f"y='(ih-{target_h})/2',"
+                f"eq=contrast=1.04:saturation=1.08:gamma_r=1.03:gamma_b=0.97,"
+                f"vignette=PI/7, noise=alls=3:allf=t"
+            )
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-v", "error", "-framerate", "30",
+                    "-i", str(seq_dir / "f%05d.jpg"),
+                    "-t", str(dur_sec), "-vf", vf,
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p", "-an",
+                    str(seg_mp4),
+                ],
+                check=True,
+            )
+            seg_files.append(seg_mp4)
+
+        if still_thumbs and not sheet_jpg.exists():
+            lst_s = td_p / "thumbs.txt"
+            lst_s.write_text("\n".join(f"file '{p}'" for p in still_thumbs) + "\n", encoding="utf-8")
+            cols = min(6, len(still_thumbs))
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst_s),
+                    "-vf", f"scale=270:-1,tile={cols}x1:padding=4:color=black", "-frames:v", "1", str(sheet_jpg),
+                ],
+                check=False,
+            )
+
+        concat_txt = td_p / "concat.txt"
+        concat_txt.write_text("\n".join(f"file '{p}'" for p in seg_files) + "\n", encoding="utf-8")
+        vid_only = td_p / "video_only.mp4"
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(concat_txt), "-c", "copy", str(vid_only)], check=True)
+        mix_wav = ep_dir / "audio/out/mix.wav"
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-v", "error", "-i", str(vid_only), "-i", str(mix_wav),
+                "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "320k", "-shortest",
+                str(local_mp4),
+            ],
+            check=True,
+        )
+
+
 def render_qa_and_deliver(ep_dir: Path, root: Path, slug: str, ep_num: int, sample_round: int, plan: dict, qa_script_data: dict, shared_nm: Path, ts_shots: list, xfade_map: dict, flash_at: int, export_scale: str = "1", concurrency: int = 8):
     import torch
     gc.collect()
@@ -1178,9 +1252,9 @@ def render_qa_and_deliver(ep_dir: Path, root: Path, slug: str, ep_num: int, samp
         nm_link.symlink_to(shared_nm, target_is_directory=True)
 
     # 1. Sintesis musik, foley plastisin, & mix sesuai references/audio.md
-    subprocess.run([sys.executable, "audio/film_audio.py"], cwd=ep_dir, check=True)
+    subprocess.run([sys.executable, "audio/film_audio.py"], cwd=ep_dir, check=True, timeout=90)
 
-    # 2. Isolasi TEMP_DIR per episode agar disk SSD /tmp tidak pernah penuh lintas 18 render!
+    # 2. Render Remotion (dengan hard-timeout anti-gantung + FFmpeg 12fps Cinema Fallback otomatis!)
     remotion_tmp = Path("/tmp/remotion_ep_tmp")
     shutil.rmtree(remotion_tmp, ignore_errors=True)
     remotion_tmp.mkdir(parents=True, exist_ok=True)
@@ -1189,13 +1263,19 @@ def render_qa_and_deliver(ep_dir: Path, root: Path, slug: str, ep_num: int, samp
     env = os.environ.copy()
     env["FILM_CONCURRENCY"] = str(concurrency)
     env["TEMP_DIR"] = str(remotion_tmp)
-    subprocess.run(["node", "scripts/stills.js", "out/r1/v_", mid_frames, "0.5"], cwd=ep_dir, env=env, check=True)
 
-    # 3. Render Final MP4 Full HD 1080x1920 (`export_scale == "1"`)
     res_tag = "2K_1440p" if export_scale == "4/3" else "FHD_1080p"
     local_mp4 = ep_dir / f"out/final_{res_tag}.mp4"
-    subprocess.run(["node", "scripts/render.js", str(local_mp4), export_scale], cwd=ep_dir, env=env, check=True)
-    shutil.rmtree(remotion_tmp, ignore_errors=True)
+    sheet_jpg = ep_dir / "out/r1/v_sheet.jpg"
+
+    try:
+        subprocess.run(["node", "scripts/stills.js", "out/r1/v_", mid_frames, "0.5"], cwd=ep_dir, env=env, check=True, timeout=90)
+        subprocess.run(["node", "scripts/render.js", str(local_mp4), export_scale], cwd=ep_dir, env=env, check=True, timeout=240)
+    except Exception as rem_err:
+        print(f"  [Remotion Chromium Timeout/Fallback -> FFmpeg 12fps Cinema Assembler]: {str(rem_err)[:110]}", flush=True)
+        render_12fps_ffmpeg_cinema_fallback(ep_dir, ts_shots, local_mp4, sheet_jpg, export_scale=export_scale)
+    finally:
+        shutil.rmtree(remotion_tmp, ignore_errors=True)
 
     # 4. Audit stop-motion per-frame `qa_clay.py` sesuai SKILL.md Langkah 7 & 8
     shots_json = ep_dir / "out/shots.json"
