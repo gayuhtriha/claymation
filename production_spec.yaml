@@ -6,22 +6,35 @@
 
 studio:
   name: "ClayStudio Pure Macro Stop-Motion"
-  version: "6.1.0"
-  updated_at: "2026-12-09T02:22:00+07:00"
-  execution_backend: "google_colab_l4_gpu"
-  auto_disconnect_gpu_on_finish: true  # Hemat Compute Unit Ultra begitu batch selesai
+  version: "6.1.1"
+  updated_at: "2026-12-09T09:30:00+07:00"
+  execution_backend: "google_colab_cli_headless_l4"
+  auto_disconnect_gpu_on_finish: true   # Wajib matikan VM L4 detik itu juga begitu render selesai (0.00 CU/jam)
+  auto_daily_cron_render: false         # Ubah ke true bila ingin cron 07:05 WIB otomatis menyewa L4 setiap pagi
+
+headless_automation:
+  cli_package: "google-colab-cli"
+  auth_strategy: "adc"                  # Membaca GitHub Secret COLAB_ADC_JSON (4 scope resmi tanpa blokir OAuth)
+  preferred_gpu: "L4"
+  fallback_gpus:
+    - "A100"
+    - "T4"
+  poll_interval_sec: 20
+  request_timeout_sec: 60
+  delivery_mode: "github_releases_stream"
+  sync_drive_via_gemini_schedule: true
 
 render_spec:
   format: "9:16"
   width: 1080
   height: 1920
-  export_scale: "1"                    # Terkunci Full HD 1080x1920
+  export_scale: "1"                     # Terkunci Full HD 1080x1920
   canvas_fps: 30
-  stop_motion_fps: 12                  # Standar 12 fps sejati (kadens 3:2 di React Film.tsx + FFmpeg I2V)
+  stop_motion_fps: 12                   # Standar 12 fps sejati (kadens 3:2 di React Film.tsx + FFmpeg I2V)
   stop_motion_pulldown: "3:2"
-  screen_overlays: false               # Wajib 0 teks/caption/stiker vektor di layar (sesuai SKILL.md awal)
+  screen_overlays: false                # Wajib 0 teks/caption/stiker vektor di layar (sesuai SKILL.md awal)
   remotion_version: "4.0.539"
-  film_concurrency: 8                  # Memanfaatkan penuh RAM 53 GB & vCPU mesin Colab L4
+  film_concurrency: 8                   # Memanfaatkan penuh RAM 53 GB & vCPU mesin Colab L4
 
 visual_dna:
   style_lock_en: >-
@@ -71,9 +84,9 @@ narrative_and_audio_gates:
     true_peak_ceiling_dbtp: -1.2
 
 batch_default:
-  mode: "run_once_save_cu"             # Pilihan: "run_once_save_cu" atau "watch_github_24h"
+  mode: "headless_colab_cli"
   channels: "all"
-  episodes_per_channel: 3              # Sample evaluasi: 6 niche x 3 video = 18 video Full HD 12fps
+  episodes_per_channel: 3               # Sample evaluasi: 6 niche x 3 video = 18 video Full HD 12fps
   drive_studio_root: "/content/drive/MyDrive/ClayStudio_V52"
   drive_output_subfolder: "Sample_18_V6_1_PureClay_12fps"
 
