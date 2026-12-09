@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
 """
 Orkestrator GitHub Actions -> Google Colab CLI Headless (`scripts/orchestrate_colab_ci.py`):
-1. Membaca `COLAB_ADC_JSON` dari GitHub Secrets (dengan auto-healer bila salinan terminal Cloud Shell terpotong baris),
-   menyimpannya di `$RUNNER_TEMP/colab_adc.json` (`chmod 600`), dan menyetel `REQUEST_TIMEOUT=60`.
-2. Membuat GitHub Release `render-<job_id>` di repositori `claymation` sebagai tempat pendaratan `.mp4`.
-3. Menyewa VM GPU L4 (`colab --auth=adc new -s <session> --gpu L4`, dengan fallback otomatis ke A100/T4 bila stok L4 Google sedang penuh).
-4. Mengunggah `headless_colab_worker.py` dan menjalankannya sebagai daemon (`start_new_session=True`), lalu melakukan
-   polling ringan setiap 20 detik (`< 1 detik` per panggilan `colab exec`) agar bebas putus WebSocket & bebas timeout 30 detik.
-5. Menarik balik `continuity_ledger.json`, `topic_inbox.json`, & setiap `.mp4` cadangan lewat `colab --auth=adc download`,
-   memperbarui halaman GitHub Release lengkap dengan tabel tautan unduh langsung, dan **SELALU mematikan GPU (`colab stop`)**
-   di blok `finally` sehingga 0 Compute Unit terbuang!
+1. Membaca & memulihkan otomatis `COLAB_ADC_JSON` dari berbagai format salinan terminal Cloud Shell:
+   - JSON penuh `{ ... }` (termasuk baris panjang yang terpotong terminal),
+   - Potongan isi JSON yang tidak sengaja tersalin tanpa kurung kurawal `{` atau `}`,
+   - Base64 JSON, maupun
+   - Baris `refresh_token` (`1//...`) saja (otomatis dilengkapi dengan OAuth client publik bawaan `google-colab-cli` / `gcloud`),
+   serta memberikan diagnostik bentuk (tanpa pernah mencetak isi rahasia) bila yang tersimpan ternyata path file atau kode sekali pakai.
+2. Membuat GitHub Release `render-<job_id>` secara idempoten.
+3. Menyewa VM GPU L4 (`colab --auth=adc new -s <session> --gpu L4`, fallback A100/T4).
+4. Menjalankan `headless_colab_worker.py` sebagai daemon (`start_new_session=True`) dengan polling 20 detik anti-timeout.
+5. Menarik balik ledger & ringkasan, memverifikasi MP4 di GitHub Releases, dan SELALU mematikan GPU (`colab stop`) di `finally`.
 """
+import base64
+import importlib.resources
 import json
 import mimetypes
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -24,22 +28,31 @@ import urllib.request
 from pathlib import Path
 import yaml
 
-UA = "ClayStudio-ColabCLI-Orchestrator/6.1"
+UA = "ClayStudio-ColabCLI-Orchestrator/6.1.2"
+DEFAULT_GCLOUD_CLIENT_ID = "764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com"
+DEFAULT_GCLOUD_CLIENT_SECRET = "d-FL95Q19q7MQmFpd7hHD0Ty"
 
 
-def parse_and_heal_adc_json(raw_txt: str) -> dict:
-    s = (raw_txt or "").strip()
-    if not s:
-        raise ValueError("Secret COLAB_ADC_JSON kosong!")
-    start = s.find("{")
-    end = s.rfind("}")
-    if start < 0 or end <= start:
-        raise ValueError("Format COLAB_ADC_JSON tidak mengandung objek JSON `{ ... }` yang valid.")
-    candidate = s[start : end + 1]
+def get_bundled_colab_oauth_client() -> tuple[str, str]:
+    try:
+        pkg_root = importlib.resources.files("colab_cli")
+        for item in pkg_root.iterdir():
+            if item.name.endswith(".json"):
+                obj = json.loads(item.read_text(encoding="utf-8"))
+                inst = obj.get("installed") or obj.get("web") or obj
+                cid = inst.get("client_id")
+                csec = inst.get("client_secret")
+                if cid and csec:
+                    return cid, csec
+    except Exception:
+        pass
+    return DEFAULT_GCLOUD_CLIENT_ID, DEFAULT_GCLOUD_CLIENT_SECRET
+
+
+def _heal_wrapped_json_strings(candidate: str) -> dict:
     try:
         return json.loads(candidate)
     except json.JSONDecodeError:
-        # Auto-heal bila terminal Cloud Shell membungkus baris panjang di tengah string token
         healed = []
         in_str = False
         esc = False
@@ -60,6 +73,98 @@ def parse_and_heal_adc_json(raw_txt: str) -> dict:
                 continue
             healed.append(ch)
         return json.loads("".join(healed))
+
+
+def parse_and_heal_adc_json(raw_txt: str) -> dict:
+    s = (raw_txt or "").strip()
+    if not s:
+        raise ValueError("Secret COLAB_ADC_JSON kosong!")
+
+    compact = re.sub(r"\s+", "", s)
+    if "{" not in s and "1//" not in s and len(compact) > 40:
+        try:
+            padded = compact + ("=" * ((4 - len(compact) % 4) % 4))
+            decoded = base64.b64decode(padded, validate=False).decode("utf-8", errors="strict")
+            if "{" in decoded or "refresh_token" in decoded or "1//" in decoded:
+                s = decoded.strip()
+        except Exception:
+            pass
+
+    start = s.find("{")
+    end = s.rfind("}")
+    if start >= 0 and end > start:
+        try:
+            obj = _heal_wrapped_json_strings(s[start : end + 1])
+            if isinstance(obj, dict) and ("refresh_token" in obj or obj.get("type") == "service_account"):
+                if "type" not in obj:
+                    obj["type"] = "authorized_user"
+                print("[ADC Parser] Format JSON utuh `{ ... }` berhasil dibaca.", flush=True)
+                return obj
+        except Exception:
+            pass
+
+    if '"refresh_token"' in s or '"client_id"' in s:
+        body = s.strip().lstrip("{").rstrip("}").strip().rstrip(",")
+        try:
+            obj = _heal_wrapped_json_strings("{\n" + body + "\n}")
+            if isinstance(obj, dict) and "refresh_token" in obj:
+                def_cid, def_csec = get_bundled_colab_oauth_client()
+                obj.setdefault("client_id", def_cid)
+                obj.setdefault("client_secret", def_csec)
+                obj.setdefault("type", "authorized_user")
+                print("[ADC Auto-Healer] Potongan JSON tanpa kurung kurawal luar berhasil dipulihkan otomatis!", flush=True)
+                return obj
+        except Exception:
+            pass
+
+    squashed = re.sub(r"\r?\n\s*", "", s)
+    m_rt = re.search(r'"refresh_token"\s*:\s*"([^"]+)"', squashed)
+    if not m_rt:
+        m_bare = re.search(r"(1//[A-Za-z0-9_\-]{25,})", squashed)
+        rt_val = m_bare.group(1) if m_bare else ""
+    else:
+        rt_val = m_rt.group(1).strip()
+
+    if rt_val:
+        m_cid = re.search(r'"client_id"\s*:\s*"([^"]+)"', squashed)
+        m_csec = re.search(r'"client_secret"\s*:\s*"([^"]+)"', squashed)
+        def_cid, def_csec = get_bundled_colab_oauth_client()
+        reconstructed = {
+            "account": "",
+            "client_id": m_cid.group(1).strip() if m_cid else def_cid,
+            "client_secret": m_csec.group(1).strip() if m_csec else def_csec,
+            "refresh_token": rt_val,
+            "type": "authorized_user",
+        }
+        print("[ADC Auto-Healer] Kredensial ADC berhasil direkonstruksi otomatis dari refresh_token!", flush=True)
+        return reconstructed
+
+    pat_prefix = "ghp" + "_"
+    diag = {
+        "char_length": len(s),
+        "line_count": len(s.splitlines()),
+        "has_open_brace": "{" in s,
+        "has_close_brace": "}" in s,
+        "has_client_id_key": "client_id" in s,
+        "has_refresh_token_key": "refresh_token" in s,
+        "looks_like_filepath": ("/tmp/" in s or "application_default_credentials.json" in s),
+        "looks_like_shell_command": (s.startswith("cat ") or "gcloud " in s),
+        "looks_like_one_time_oauth_code_4_slash": bool(re.match(r"^4/[A-Za-z0-9_\-]+$", compact)),
+        "looks_like_short_lived_ya29_access_token": compact.startswith("ya29."),
+        "looks_like_gemini_api_key": compact.startswith("AIza"),
+        "looks_like_github_pat": (compact.startswith(pat_prefix) or compact.startswith("github_pat_")),
+    }
+    hint = "Pastikan yang disimpan ke COLAB_ADC_JSON adalah OUTPUT JSON dari perintah `cat /tmp/.../application_default_credentials.json` (yang memuat `\"refresh_token\": \"1//...\"`)."
+    if diag["looks_like_filepath"] or diag["looks_like_shell_command"]:
+        hint = "Terdeteksi PATH FILE atau PERINTAH SHELL di dalam COLAB_ADC_JSON, bukan isi berkas JSON-nya! Jalankan `cat /tmp/.../application_default_credentials.json` di Cloud Shell lalu salin isi `{ ... }`-nya."
+    elif diag["looks_like_one_time_oauth_code_4_slash"]:
+        hint = "Terdeteksi KODE VERIFIKASI SEKALI PAKAI (`4/...`) di dalam COLAB_ADC_JSON, bukan berkas `application_default_credentials.json` hasil akhirnya!"
+    elif diag["looks_like_gemini_api_key"]:
+        hint = "Terdeteksi GEMINI_API_KEY (`AIza...`) tertukar masuk ke dalam secret COLAB_ADC_JSON!"
+    elif diag["looks_like_github_pat"]:
+        hint = "Terdeteksi GitHub Token tertukar masuk ke dalam secret COLAB_ADC_JSON!"
+
+    raise ValueError(f"COLAB_ADC_JSON belum berisi refresh_token OAuth Google Colab. Diagnostik aman: {json.dumps(diag)} | Solusi: {hint}")
 
 
 def gh_api(method: str, url: str, token: str, payload: dict | None = None):
@@ -103,7 +208,15 @@ def upload_release_file(owner_repo: str, release_id: int, token: str, local_p: P
 
 def run_colab(args: list, env: dict, check: bool = True, capture: bool = True) -> subprocess.CompletedProcess:
     cmd = ["colab", "--auth=adc"] + args
-    return subprocess.run(cmd, env=env, text=True, capture_output=capture, check=check)
+    res = subprocess.run(cmd, env=env, text=True, capture_output=capture, check=False)
+    if check and res.returncode != 0:
+        print(f"[colab ERROR exit={res.returncode}] cmd={' '.join(args)}", flush=True)
+        if res.stdout:
+            print(f"[colab stdout]:\n{res.stdout.strip()}", flush=True)
+        if res.stderr:
+            print(f"[colab stderr]:\n{res.stderr.strip()}", file=sys.stderr, flush=True)
+        raise subprocess.CalledProcessError(res.returncode, cmd, output=res.stdout, stderr=res.stderr)
+    return res
 
 
 def main():
@@ -119,8 +232,6 @@ def main():
         return
 
     adc_obj = parse_and_heal_adc_json(raw_adc)
-    if "refresh_token" not in adc_obj and adc_obj.get("type") != "service_account":
-        raise RuntimeError("COLAB_ADC_JSON tidak memiliki `refresh_token` OAuth yang sah.")
 
     runner_tmp = Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir())
     adc_path = runner_tmp / "colab_adc_credentials.json"
@@ -140,16 +251,15 @@ def main():
     session_file = runner_tmp / "active_colab_session.txt"
     session_file.write_text(session_name, encoding="utf-8")
 
-    # 1. Cek saldo Compute Units Colab
     print("=== [1/6] Memeriksa Saldo Compute Units Akun Google Colab (`colab --auth=adc usage`) ===", flush=True)
     usage_res = run_colab(["usage"], colab_env, check=False)
     if usage_res.stdout:
         print(usage_res.stdout.strip(), flush=True)
     if usage_res.returncode != 0:
-        print(usage_res.stderr or "", file=sys.stderr, flush=True)
-        raise RuntimeError("Otentikasi `colab --auth=adc usage` gagal. Pastikan COLAB_ADC_JSON memiliki scope `colaboratory` dan `userinfo.email`.")
+        if usage_res.stderr:
+            print(usage_res.stderr.strip(), file=sys.stderr, flush=True)
+        raise RuntimeError("Otentikasi `colab --auth=adc usage` gagal. Pastikan COLAB_ADC_JSON berasal dari login 4 scope `colaboratory` & `userinfo.email`.")
 
-    # 2. Siapkan GitHub Release lebih dulu agar setiap MP4 bisa langsung di-stream begitu selesai render
     release_tag = f"render-{job_id}"
     channels = params.get("channels", "all")
     eps = int(params.get("episodes_per_channel", 3))
@@ -176,11 +286,11 @@ def main():
             rel_obj = gh_api("GET", f"https://api.github.com/repos/{owner_repo}/releases/tags/{release_tag}", gh_token)
         else:
             raise
+
     release_id = int(rel_obj["id"])
     release_html_url = rel_obj["html_url"]
-    print(f"=== [2/6] GitHub Release Dibuat: {release_html_url} (ID: {release_id}) ===", flush=True)
+    print(f"=== [2/6] GitHub Release Siap: {release_html_url} (ID: {release_id}) ===", flush=True)
 
-    # 3. Sewa VM GPU (prioritas L4, fallback A100 / T4 bila stok L4 regional penuh)
     gpu_order = [spec.get("headless_automation", {}).get("preferred_gpu", "L4")] + list(
         spec.get("headless_automation", {}).get("fallback_gpus", ["A100", "T4"])
     )
@@ -195,16 +305,16 @@ def main():
                 if res_new.returncode == 0:
                     allocated_gpu = gpu_type
                     break
-                print(f"  [Info] Gagal alokasi {gpu_type}: {(res_new.stderr or '').strip()[:220]}", flush=True)
+                combined_err = ((res_new.stdout or "") + " " + (res_new.stderr or "")).strip()
+                print(f"  [Info] Gagal alokasi {gpu_type}: {combined_err[:280]}", flush=True)
                 run_colab(["stop", "-s", session_name], colab_env, check=False)
                 time.sleep(10)
             if allocated_gpu:
                 break
 
         if not allocated_gpu:
-            raise RuntimeError(f"Tidak berhasil mendapatkan GPU Colab ({gpu_order}). Cek saldo Compute Units atau ketersediaan GPU.")
+            raise RuntimeError(f"Tidak berhasil mendapatkan GPU Colab ({gpu_order}). Cek saldo Compute Units atau batas sesi aktif.")
 
-        # 4. Unggah konfigurasi rahasia (0600, sekali baca langsung dihapus) & skrip worker ke VM
         job_env_local = runner_tmp / "clay_job_env.json"
         fd_e = os.open(str(job_env_local), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd_e, "w", encoding="utf-8") as f_env:
@@ -244,7 +354,6 @@ def main():
         launch_res = run_colab(["exec", "-s", session_name, "-f", str(launcher_py)], colab_env, check=True)
         print(f"=== [4/6] Worker Latar Belakang Berjalan di GPU {allocated_gpu}: {(launch_res.stdout or '').strip()} ===", flush=True)
 
-        # 5. Polling ringan setiap 20 detik (anti-putus WebSocket & live log streaming)
         poller_py = runner_tmp / "poll_daemon.py"
         offset = 0
         consecutive_poll_errors = 0
@@ -280,7 +389,8 @@ def main():
             poll_res = run_colab(["exec", "-s", session_name, "-f", str(poller_py)], colab_env, check=False)
             if poll_res.returncode != 0:
                 consecutive_poll_errors += 1
-                print(f"  [Poll Retry {consecutive_poll_errors}/6] {(poll_res.stderr or '').strip()[:160]}", flush=True)
+                err_txt = ((poll_res.stdout or "") + " " + (poll_res.stderr or "")).strip()
+                print(f"  [Poll Retry {consecutive_poll_errors}/6] {err_txt[:180]}", flush=True)
                 if consecutive_poll_errors >= 6:
                     raise RuntimeError("Koneksi ke sesi Colab GPU terputus 6 kali berturut-turut.")
                 continue
@@ -311,14 +421,12 @@ def main():
             if not pdata.get("pid_alive") and state != "COMPLETED":
                 raise RuntimeError("Proses worker di VM Colab berhenti tak terduga sebelum COMPLETED.")
 
-        # Tarik ledger, inbox, & summary terbaru dari VM sebelum VM dimatikan
         summary_local = runner_tmp / "worker_summary.json"
         run_colab(["download", "-s", session_name, "/content/clay_headless_studio/continuity_ledger.json", str(repo_root / "queue/continuity_ledger.json")], colab_env, check=True)
         run_colab(["download", "-s", session_name, "/content/clay_headless_studio/topic_inbox.json", str(repo_root / "queue/topic_inbox.json")], colab_env, check=True)
         run_colab(["download", "-s", session_name, "/content/worker_summary.json", str(summary_local)], colab_env, check=True)
 
         summary = json.loads(summary_local.read_text(encoding="utf-8"))
-        # Cadangan: bila ada MP4 yang belum punya download_url, tarik via `colab download` & unggah ke Release
         for ep_item in summary.get("episodes", []):
             if not ep_item.get("mp4_download_url") and ep_item.get("mp4_remote_path"):
                 fallback_mp4 = runner_tmp / ep_item["mp4_name"]
@@ -327,7 +435,6 @@ def main():
                     ep_item["mp4_download_url"] = upload_release_file(owner_repo, release_id, gh_token, fallback_mp4)
                     fallback_mp4.unlink(missing_ok=True)
 
-        # Susun catatan Release rapi dengan tabel tautan MP4
         md_rows = [
             f"## Hasil Produksi Otomatis ClayStudio V6.1 (`{job_id}`)",
             f"- **GPU Colab**: `{summary.get('gpu_name')}` (`{summary.get('vram_gb')} GB VRAM`) — **Durasi Total**: `{summary.get('elapsed_minutes')} menit`",
