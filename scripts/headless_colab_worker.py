@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Headless Google Colab L4 Worker (`scripts/headless_colab_worker.py` — Clean Base-Skill V1.0):
-Menjalankan `claymation-film/scripts/colab_base_pipeline.py` dengan arsitektur zero-error Release-native heartbeat
-(100% bebas bug `colab download` 20-menit Issue #140 & `colab exec` hang Issue #183).
+Headless Google Colab L4 Worker (`scripts/headless_colab_worker.py` — V1.2 Base-Skill 6-Niche Full HD):
+Menjalankan `run_six_niche_fhd_batch` dengan streaming tiap video selesai langsung ke GitHub Releases
+serta heartbeat berkala anti-timeout (`Issue #140` & `Issue #183` immune).
 """
 import importlib.util
 import json
@@ -26,8 +26,8 @@ FAILED_PATH = Path("/content/worker_failed.json")
 LOG_PATH = Path("/content/worker.log")
 ENV_PATH = Path("/content/.clay_job_env.json")
 REPO_DIR = Path("/content/claymation_repo")
-WORK_DIR = Path("/content/clay_base_work")
-UA = "ClaymationBaseSkill-ColabWorker/1.0"
+STUDIO_DIR = Path("/content/clay_headless_studio")
+UA = "ClayStudio-BaseSkill6Niche-FHD/1.2"
 
 _CTX = {
     "owner_repo": "",
@@ -39,6 +39,8 @@ _CTX = {
     "vram_gb": 0.0,
     "state": "BOOTING",
     "stage": "initializing",
+    "completed_count": 0,
+    "total_planned": 0,
     "t0": time.time(),
 }
 _ASSET_IDS: dict[str, int] = {}
@@ -60,8 +62,7 @@ def sanitize(text: str) -> str:
 def log_tail(n: int = 24) -> list[str]:
     if not LOG_PATH.exists():
         return []
-    lines = [sanitize(x.rstrip())[:240] for x in LOG_PATH.read_text(encoding="utf-8", errors="replace").splitlines() if x.strip()]
-    return lines[-n:]
+    return [sanitize(x.rstrip())[:240] for x in LOG_PATH.read_text(encoding="utf-8", errors="replace").splitlines() if x.strip()][-n:]
 
 
 def upload_release_asset(file_path: Path, quiet: bool = False) -> str:
@@ -77,13 +78,15 @@ def upload_release_asset(file_path: Path, quiet: bool = False) -> str:
             try:
                 old_id = _ASSET_IDS.pop(name, None)
                 if old_id:
-                    req_d = urllib.request.Request(
-                        f"https://api.github.com/repos/{owner_repo}/releases/assets/{old_id}",
-                        headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "User-Agent": UA},
-                        method="DELETE",
-                    )
                     try:
-                        urllib.request.urlopen(req_d, timeout=20).read()
+                        urllib.request.urlopen(
+                            urllib.request.Request(
+                                f"https://api.github.com/repos/{owner_repo}/releases/assets/{old_id}",
+                                headers={"Authorization": f"Bearer {token}", "User-Agent": UA},
+                                method="DELETE",
+                            ),
+                            timeout=20,
+                        ).read()
                     except Exception:
                         pass
                 up_url = f"https://uploads.github.com/repos/{owner_repo}/releases/{release_id}/assets?name={urllib.parse.quote(name)}"
@@ -142,6 +145,8 @@ def push_hb(stage: str | None = None):
         "stage": _CTX["stage"],
         "gpu_name": _CTX["gpu_name"],
         "vram_gb": _CTX["vram_gb"],
+        "completed_count": _CTX["completed_count"],
+        "total_planned": _CTX["total_planned"],
         "elapsed_sec": round(time.time() - _CTX["t0"], 1),
         "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "log_tail": log_tail(24),
@@ -158,13 +163,12 @@ def _hb_loop():
             pass
 
 
-def setup_ubuntu24_and_python_deps(template_pkg_dir: Path) -> Path:
+def setup_vm_deps(template_pkg_dir: Path) -> Path:
     push_hb("Menyiapkan Node.js 22, pustaka Chromium Ubuntu 24.04 (`t64`), & paket Python AI...")
     need_node = True
     if shutil.which("node"):
         try:
-            v = int(subprocess.check_output(["node", "-v"], text=True).strip().lstrip("v").split(".")[0])
-            need_node = v < 20
+            need_node = int(subprocess.check_output(["node", "-v"], text=True).strip().lstrip("v").split(".")[0]) < 20
         except Exception:
             need_node = True
     if need_node:
@@ -172,7 +176,6 @@ def setup_ubuntu24_and_python_deps(template_pkg_dir: Path) -> Path:
     else:
         subprocess.run(["apt-get", "update", "-qq"], check=False)
 
-    # Ubuntu 24.04 Noble exact package names (`t64`) so Remotion Headless Chrome runs without missing shared libs!
     subprocess.run(
         [
             "apt-get", "install", "-y", "-qq",
@@ -195,7 +198,8 @@ def setup_ubuntu24_and_python_deps(template_pkg_dir: Path) -> Path:
         "google.genai": "google-genai",
         "PIL": "Pillow",
         "scipy": "scipy",
-        "imageio_ffmpeg": "imageio[ffmpeg]",
+        "ftfy": "ftfy",
+        "bs4": "beautifulsoup4",
     }
     missing = [pip_n for mod_n, pip_n in pkg_map.items() if importlib.util.find_spec(mod_n) is None]
     if missing:
@@ -225,6 +229,7 @@ def main():
         os.environ["GEMINI_API_KEY"] = _CTX["gemini_key"]
     os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
     os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
+    os.environ["WHISPER_MODEL_SIZE"] = "small"
 
     threading.Thread(target=_hb_loop, daemon=True).start()
     push_hb("Memeriksa GPU CUDA...")
@@ -234,38 +239,90 @@ def main():
         raise RuntimeError("CUDA GPU tidak aktif di sesi Colab!")
     _CTX["gpu_name"] = torch.cuda.get_device_name(0)
     _CTX["vram_gb"] = round(torch.cuda.get_device_properties(0).total_memory / (1024 ** 3), 1)
-    print(f"=== [COLAB GPU AKTIF] {_CTX['gpu_name']} ({_CTX['vram_gb']} GB VRAM) ===", flush=True)
 
     if REPO_DIR.exists():
         shutil.rmtree(REPO_DIR)
     subprocess.run(["git", "clone", "--depth", "1", f"https://github.com/{_CTX['owner_repo']}.git", str(REPO_DIR)], check=True)
 
-    skill_dir = REPO_DIR / "claymation-film"
-    shared_nm = setup_ubuntu24_and_python_deps(skill_dir / "templates/project")
+    if STUDIO_DIR.exists():
+        shutil.rmtree(STUDIO_DIR)
+    STUDIO_DIR.mkdir(parents=True)
+    shutil.copytree(REPO_DIR / "claymation-film", STUDIO_DIR / "claymation-film")
 
-    sys.path.insert(0, str(skill_dir / "scripts"))
+    if isinstance(job_env.get("CONTINUITY_LEDGER"), dict):
+        (STUDIO_DIR / "continuity_ledger.json").write_text(json.dumps(job_env["CONTINUITY_LEDGER"], ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    else:
+        shutil.copy2(REPO_DIR / "queue/continuity_ledger.json", STUDIO_DIR / "continuity_ledger.json")
+
+    if isinstance(job_env.get("TOPIC_INBOX"), dict):
+        (STUDIO_DIR / "topic_inbox.json").write_text(json.dumps(job_env["TOPIC_INBOX"], ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    else:
+        shutil.copy2(REPO_DIR / "queue/topic_inbox.json", STUDIO_DIR / "topic_inbox.json")
+
+    shared_nm = setup_vm_deps(STUDIO_DIR / "claymation-film/templates/project")
+
+    channels = job_env.get("CHANNELS") or "all"
+    eps = int(job_env.get("EPISODES_PER_CHANNEL") or 1)
+    cfg = json.loads((STUDIO_DIR / "claymation-film/templates/project/studio_config.json").read_text(encoding="utf-8"))
+    all_slugs = [c["slug"] for c in cfg["channels"]]
+    t_slugs = all_slugs if channels == "all" else [s.strip() for s in channels.split(",") if s.strip() in all_slugs]
+    _CTX["total_planned"] = len(t_slugs) * eps
+
+    sys.path.insert(0, str(STUDIO_DIR / "claymation-film/scripts"))
     import colab_base_pipeline
 
-    topic = job_env.get("TOPIC") or "Mengapa Ratu Lebah Baru Dikurung dengan Sumbat Gula di Kotak Kayu Kecil Sebelum Diterima Koloni"
-    voice_name = job_env.get("VOICE_NAME") or "Aoede"
+    uploaded_episodes = []
 
-    push_hb(f"Memproduksi film claymation 2K: {topic[:70]}")
-    res = colab_base_pipeline.produce_single_claymation_film(
-        skill_dir=skill_dir,
-        work_root=WORK_DIR,
-        topic=topic,
-        voice_name=voice_name,
+    def handle_ep_done(ep_info: dict, done_n: int, total_n: int):
+        u_master = upload_release_asset(ep_info["master_mp4"])
+        u_drive = upload_release_asset(ep_info["drive_mp4"])
+        u_grid = upload_release_asset(ep_info["grid_jpg"])
+        u_sheet = upload_release_asset(ep_info["sheet_jpg"])
+        u_cover = upload_release_asset(ep_info["cover_jpg"])
+        upload_release_asset(ep_info["qa_json"])
+        uploaded_episodes.append({
+            "channel": ep_info["channel"],
+            "sample_round": ep_info["sample_round"],
+            "episode": ep_info["episode"],
+            "title": ep_info["title"],
+            "mp4_name": ep_info["master_mp4"].name,
+            "mp4_download_url": u_master,
+            "drive_mp4_name": ep_info["drive_mp4"].name,
+            "drive_mp4_url": u_drive,
+            "grid_url": u_grid,
+            "sheet_url": u_sheet,
+            "cover_url": u_cover,
+            "shot_count": ep_info["shot_count"],
+            "i2v_count": ep_info["i2v_count"],
+            "script_score": ep_info["script_score"],
+            "visual_issues": ep_info["visual_issues"],
+        })
+        _CTX["completed_count"] = done_n
+        push_hb(f"Selesai {done_n}/{total_n} video Full HD ({ep_info['master_mp4'].name})")
+
+    push_hb(f"Memulai produksi Base Skill Full HD ({channels}, {eps} video/niche = {_CTX['total_planned']} video)...")
+    colab_base_pipeline.run_six_niche_fhd_batch(
+        studio_root=STUDIO_DIR,
+        channels=channels,
+        episodes_per_channel=eps,
         shared_nm=shared_nm,
+        on_episode_done=handle_ep_done,
     )
 
-    url_2k = upload_release_asset(res["mp4_2k"])
-    url_drive = upload_release_asset(res["mp4_drive_fhd"])
-    url_sheet = upload_release_asset(res["contact_sheet"])
-    url_cover = upload_release_asset(res["cover_jpg"])
-    upload_release_asset(res["qa_json"])
-    grid_urls = [upload_release_asset(gp) for gp in res["storyboard_grids"]]
-    for doc_n in ("SCRIPT.md", "VISUAL_BIBLE.md", "PROMPTS.md"):
-        upload_release_asset(res["project_dir"] / doc_n)
+    # Clean topic_inbox against updated continuity_ledger
+    ledger_final = json.loads((STUDIO_DIR / "continuity_ledger.json").read_text(encoding="utf-8"))
+    inbox_final = json.loads((STUDIO_DIR / "topic_inbox.json").read_text(encoding="utf-8"))
+    for sk, ql in list(inbox_final.get("queue", {}).items()):
+        seen_s = set(ledger_final.get(sk, {}).get("recent_topics", []))
+        cq = [t for t in ql if t == "auto" or t not in seen_s]
+        if "auto" not in cq:
+            cq.append("auto")
+        inbox_final["queue"][sk] = cq
+    inbox_final["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    (STUDIO_DIR / "topic_inbox.json").write_text(json.dumps(inbox_final, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    upload_release_asset(STUDIO_DIR / "continuity_ledger.json")
+    upload_release_asset(STUDIO_DIR / "topic_inbox.json")
 
     _STOP_HB.set()
     _CTX["state"] = "COMPLETED"
@@ -274,20 +331,11 @@ def main():
         "gpu_name": _CTX["gpu_name"],
         "vram_gb": _CTX["vram_gb"],
         "elapsed_minutes": round((time.time() - _CTX["t0"]) / 60.0, 2),
-        "slug": res["slug"],
-        "title": res["title"],
-        "shot_count": res["shot_count"],
-        "video_clip_count": res["video_clip_count"],
-        "qa_issues": res["qa_issues"],
-        "mp4_2k_url": url_2k,
-        "mp4_drive_fhd_url": url_drive,
-        "contact_sheet_url": url_sheet,
-        "cover_url": url_cover,
-        "storyboard_grid_urls": grid_urls,
+        "total_videos": len(uploaded_episodes),
+        "episodes": uploaded_episodes,
     }
     SUMMARY_PATH.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     upload_release_asset(SUMMARY_PATH)
-    print("=== [PRODUKSI BASE SKILL SELESAI 100%] ===", flush=True)
 
 
 if __name__ == "__main__":

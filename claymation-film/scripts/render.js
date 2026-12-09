@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const [out = "out/final.mp4", scaleArg = "4/3", chunkArg = "1800"] = process.argv.slice(2);
+const [out = "out/final.mp4", scaleArg = "1", chunkArg = "1800"] = process.argv.slice(2);
 const scale = scaleArg === "4/3" || scaleArg.startsWith("1.33") ? 4 / 3 : Number(scaleArg);
 const chunk = Number(chunkArg);
 const id = process.env.FILM_COMP || "Film";

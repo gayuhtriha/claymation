@@ -1,16 +1,20 @@
-name: Produksi Film Claymation 2K (Base Skill)
+name: Produksi Claymation 6-Niche Full HD (Base Skill V1.2)
 
 on:
   workflow_dispatch:
     inputs:
-      topic:
-        description: "Topik cerita claymation makro (fakta unik / sains / sejarah / kuliner)"
+      channels:
+        description: "Daftar niche ('all' untuk 6 akun, atau pisah koma misal 'kantor-plastisin,kotak-pamali')"
         required: true
-        default: "Mengapa Ratu Lebah Baru Dikurung dengan Sumbat Gula di Kotak Kayu Kecil Sebelum Diterima Koloni"
-      voice_name:
-        description: "Suara narator (Aoede, Leda, Puck, Orus, Charon)"
+        default: "all"
+      episodes_per_channel:
+        description: "Jumlah video per niche (1 = 6 video Full HD, 3 = 18 video Full HD)"
         required: true
-        default: "Aoede"
+        default: "1"
+      custom_topic:
+        description: "Opsional: Topik cerita spesifik tambahan"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -20,9 +24,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  produce-claymation-2k:
+  produce-claymation-6niche-fhd:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 320
     steps:
       - name: Checkout Repositori
         uses: actions/checkout@v4
@@ -38,18 +42,19 @@ jobs:
       - name: Audit Base Skill Remotion TypeScript & google-colab-cli
         run: |
           python3 -m pip install -q --upgrade pip pyyaml google-colab-cli
-          python3 -m py_compile claymation-film/scripts/colab_base_pipeline.py claymation-film/scripts/init_project.py claymation-film/scripts/qa_clay.py claymation-film/scripts/stt.py scripts/dispatch_job.py scripts/headless_colab_worker.py scripts/orchestrate_colab_ci.py
+          python3 -m py_compile claymation-film/scripts/colab_base_pipeline.py claymation-film/scripts/init_project.py claymation-film/scripts/qa_clay.py claymation-film/scripts/qa_script.py claymation-film/scripts/stt.py scripts/dispatch_job.py scripts/headless_colab_worker.py scripts/orchestrate_colab_ci.py
           python3 claymation-film/scripts/init_project.py /tmp/base_ts_check uji_film
           cd /tmp/base_ts_check && npm install --include=dev --silent --no-audit --no-fund && ./node_modules/.bin/tsc --noEmit
 
-      - name: Siapkan Tiket Produksi 1 Film Kalibrasi
+      - name: Siapkan Tiket Produksi 6-Niche Full HD 1080x1920
         run: |
           python3 scripts/dispatch_job.py \
-            --topic "${{ github.event.inputs.topic }}" \
-            --voice-name "${{ github.event.inputs.voice_name }}" \
+            --channels "${{ github.event.inputs.channels }}" \
+            --episodes-per-channel "${{ github.event.inputs.episodes_per_channel }}" \
+            --custom-topic "${{ github.event.inputs.custom_topic }}" \
             --trigger-source "${{ github.event_name }}"
 
-      - name: Jalankan Produksi 2K di Google Colab GPU & Streaming ke GitHub Releases
+      - name: Jalankan Produksi Full HD 1080x1920 di Google Colab GPU & Streaming ke GitHub Releases
         env:
           COLAB_ADC_JSON: ${{ secrets.COLAB_ADC_JSON }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -68,4 +73,16 @@ jobs:
             PYTHONPATH=. python3 -c "import json, os; from scripts.orchestrate_colab_ci import parse_and_heal_adc_json; p=os.environ['RUNNER_TEMP']+'/adc_cleanup.json'; json.dump(parse_and_heal_adc_json(os.environ['COLAB_ADC_JSON']), open(p,'w')); os.chmod(p, 0o600)" || true
             timeout 45s env GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/adc_cleanup.json" REQUEST_TIMEOUT=60 colab --auth=adc stop -s "$SESS" || true
             rm -f "$RUNNER_TEMP/adc_cleanup.json" "$RUNNER_TEMP/active_colab_session.txt"
+          fi
+
+      - name: Simpan Pembaruan Ledger & Antrean Topik ke Main
+        if: always()
+        run: |
+          git pull --rebase --autostash origin main || true
+          git config user.name "ClayStudio Headless Bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add jobs/ queue/continuity_ledger.json queue/topic_inbox.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(ledger): sync 6-niche FHD ledger & topic queue [skip ci]"
+            git push origin HEAD:main
           fi

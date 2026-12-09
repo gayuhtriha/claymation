@@ -279,12 +279,13 @@ def main():
         raise RuntimeError("Otentikasi `colab --auth=adc usage` gagal. Pastikan COLAB_ADC_JSON berasal dari login 4 scope `colaboratory` & `userinfo.email`.")
 
     release_tag = f"render-{job_id}"
-    topic = params.get("topic", spec["default_job"]["topic"])
-    voice_name = params.get("voice_name", "Aoede")
+    channels = params.get("channels", "all")
+    eps = int(params.get("episodes_per_channel", 3))
+    custom_topic = (job.get("custom_topic") or "").strip()
     rel_body_init = (
-        f"### Produksi Base-Skill Claymation 2K Sedang Berjalan (`{job_id}`)\n"
-        f"- **Topik**: {topic}\n"
-        f"- **Alur Base Skill**: Storyboard Grid 2x2 -> Keyframe Makro -> I2V Stop-Motion -> Remotion 2K (`1440x2560`, `STOP_STEP=2`, 0 overlay)\n"
+        f"### Produksi Headless Google Colab GPU Sedang Berjalan (`{job_id}`)\n"
+        f"- **Target**: `{channels}` ({eps} video/niche, Full HD `1080x1920`, `12 fps` kadens `3:2`, 0 overlay)\n"
+        f"- Setiap berkas `.mp4` otomatis muncul di bawah ini begitu masing-masing episode selesai dirender di GPU Colab.\n"
     )
     try:
         rel_obj = gh_api(
@@ -293,7 +294,7 @@ def main():
             gh_token,
             {
                 "tag_name": release_tag,
-                "name": f"ClayStudio V6.1 (12fps FHD) — {job_id}",
+                "name": f"ClayStudio Base-Skill V1.2 (Full HD 1080p) — {job_id}",
                 "body": rel_body_init,
                 "draft": False,
                 "prerelease": False,
@@ -335,6 +336,9 @@ def main():
         if not allocated_gpu:
             raise RuntimeError(f"Tidak berhasil mendapatkan GPU Colab ({gpu_order}). Cek saldo Compute Units atau batas sesi aktif.")
 
+        ledger_now = json.loads((repo_root / "queue/continuity_ledger.json").read_text(encoding="utf-8"))
+        inbox_now = json.loads((repo_root / "queue/topic_inbox.json").read_text(encoding="utf-8"))
+
         job_env_local = runner_tmp / "clay_job_env.json"
         fd_e = os.open(str(job_env_local), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd_e, "w", encoding="utf-8") as f_env:
@@ -345,8 +349,13 @@ def main():
                     "OWNER_REPO": owner_repo,
                     "RELEASE_ID": release_id,
                     "JOB_ID": job_id,
-                    "TOPIC": topic,
-                    "VOICE_NAME": voice_name,
+                    "CHANNELS": channels,
+                    "EPISODES_PER_CHANNEL": eps,
+                    "CUSTOM_TOPIC": custom_topic,
+                    "EXPORT_SCALE": str(params.get("export_scale", "1")),
+                    "CONCURRENCY": int(params.get("concurrency", 8)),
+                    "CONTINUITY_LEDGER": ledger_now,
+                    "TOPIC_INBOX": inbox_now,
                 },
                 f_env,
             )
@@ -434,9 +443,17 @@ def main():
                 raise RuntimeError(f"Worker Colab melaporkan error: {f_obj.get('error')}\n{f_obj.get('traceback', '')}")
 
             if "worker_summary.json" in rel_assets:
-                print("=== [5/6] `worker_summary.json` Mendarat di GitHub Release! Film Claymation 2K Selesai 100%! ===", flush=True)
+                print("=== [5/6] `worker_summary.json` Mendarat di GitHub Release! Batch Selesai 100%! ===", flush=True)
                 s_bytes = download_release_asset_bytes(rel_assets["worker_summary.json"], gh_token)
                 summary = json.loads(s_bytes.decode("utf-8"))
+                if "continuity_ledger.json" in rel_assets:
+                    (repo_root / "queue/continuity_ledger.json").write_bytes(
+                        download_release_asset_bytes(rel_assets["continuity_ledger.json"], gh_token)
+                    )
+                if "topic_inbox.json" in rel_assets:
+                    (repo_root / "queue/topic_inbox.json").write_bytes(
+                        download_release_asset_bytes(rel_assets["topic_inbox.json"], gh_token)
+                    )
                 break
 
             stall_elapsed = time.time() - last_activity_ts
@@ -446,14 +463,19 @@ def main():
                 )
 
         md_rows = [
-            f"## Hasil Produksi Base-Skill Claymation 2K (`{job_id}`)",
-            f"- **Judul**: *{summary.get('title')}* (`{summary.get('slug')}`)",
-            f"- **GPU Colab**: `{summary.get('gpu_name')}` (`{summary.get('vram_gb')} GB VRAM`) — **Durasi Produksi**: `{summary.get('elapsed_minutes')} menit`",
-            f"- **Shot**: `{summary.get('shot_count')}` shot (`{summary.get('video_clip_count')}` klip I2V + still makro `STOP_STEP=2`, `0` isu `qa_clay`: `{summary.get('qa_issues')}`)",
-            f"- **Master 2K (1440x2560)**: [Unduh MP4 2K]({summary.get('mp4_2k_url')})",
-            f"- **Salinan Ringan Google Drive (1080x1920)**: [Unduh MP4 FHD]({summary.get('mp4_drive_fhd_url')})",
-            f"- **Lembar Kontak (`v_sheet.jpg`)**: [Lihat Contact Sheet]({summary.get('contact_sheet_url')})",
+            f"## Hasil Produksi Otomatis ClayStudio Base-Skill V1.2 Full HD (`{job_id}`)",
+            f"- **GPU Colab**: `{summary.get('gpu_name')}` (`{summary.get('vram_gb')} GB VRAM`) — **Durasi Total**: `{summary.get('elapsed_minutes')} menit`",
+            f"- **Spesifikasi**: Full HD `1080x1920`, Stop-Motion `12 fps` (`3:2 pulldown`), `0` Teks/Stiker di Layar",
+            "",
+            "| # | Niche | Judul Episode | Shot (12fps) | QA Naskah | Isu Visual | Unduh MP4 |",
+            "| :--- | :--- | :--- | :---: | :---: | :---: | :--- |",
         ]
+        for idx, ep_item in enumerate(summary.get("episodes", []), 1):
+            dl_link = f"[Unduh `{ep_item['mp4_name']}`]({ep_item['mp4_download_url']})" if ep_item.get("mp4_download_url") else ep_item["mp4_name"]
+            md_rows.append(
+                f"| {idx} | `{ep_item['channel']}` | {ep_item['title']} | {ep_item['shot_count']} | {ep_item['script_score']}/100 | {ep_item['visual_issues']} | {dl_link} |"
+            )
+
         gh_api(
             "PATCH",
             f"https://api.github.com/repos/{owner_repo}/releases/{release_id}",
@@ -472,14 +494,14 @@ def main():
                     "release_url": release_html_url,
                     "gpu_used": summary.get("gpu_name"),
                     "elapsed_minutes": summary.get("elapsed_minutes"),
-                    "title": summary.get("title"),
+                    "total_videos": summary.get("total_videos"),
                 },
                 sort_keys=False,
                 allow_unicode=True,
             ),
             encoding="utf-8",
         )
-        print(f"=== [SELESAI PENUH] Film Claymation 2K Tersedia di: {release_html_url} ===", flush=True)
+        print(f"=== [SELESAI PENUH] {summary.get('total_videos')} Video MP4 Tersedia di: {release_html_url} ===", flush=True)
 
     finally:
         print(f"=== [6/6 TEARDOWN WAJIB] Mematikan Runtime Colab `{session_name}` (`colab --auth=adc stop`) ===", flush=True)
