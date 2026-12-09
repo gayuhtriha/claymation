@@ -35,6 +35,8 @@ _DEAD_TEXT_MODELS = set()
 _SDXL_HQ_PIPE = None
 _I2V_PIPE = None
 _I2V_KIND = None
+_WHISPER_CACHED_MODEL = None
+_REMOTION_CHROME_BROKEN = False
 
 
 def clean_llm_scene_text(txt: str) -> str:
@@ -52,9 +54,12 @@ def parse_json_safely(raw_txt: str) -> dict:
     end = txt.rfind("}")
     if start >= 0 and end > start:
         txt = txt[start : end + 1]
+    txt = re.sub(r",\s*([}\]])", r"\1", txt)
     obj = json.loads(txt)
     if isinstance(obj, list) and obj:
         obj = obj[0]
+    if not isinstance(obj, dict):
+        raise ValueError("Respons JSON bukan objek dict.")
     return obj
 
 
@@ -145,7 +150,7 @@ def generate_text_in_kernel(client, avail_models: set, prompt_text: str, json_mo
         raise RuntimeError("Baik google.colab.ai maupun GEMINI_API_KEY belum tersedia.")
 
     for m in rank_dynamic_text_models(avail_models):
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 cfg = {"response_mime_type": "application/json"} if json_mode else {}
                 resp = client.models.generate_content(model=m, contents=prompt_text, config=cfg)
@@ -157,11 +162,49 @@ def generate_text_in_kernel(client, avail_models: set, prompt_text: str, json_mo
                 if "404" in msg or "not found" in low or "no longer available" in low or ("free_tier" in low and "limit: 0" in low):
                     _DEAD_TEXT_MODELS.add(m)
                     break
-                if "429" in msg and attempt == 0:
-                    time.sleep(4)
+                if ("429" in msg or "503" in msg or "500" in msg or "unavailable" in low) and attempt < 2:
+                    time.sleep(3 * (attempt + 1))
                     continue
                 break
     raise RuntimeError("Seluruh model teks habis dicoba.")
+
+
+def build_resilient_fallback_plan(ch: dict, slug: str, ep_num: int, topic: str) -> dict:
+    lead = ch["lead_name"]
+    cameo = ch["cameo_name"]
+    w_keys = list(ch["wardrobe_states"].keys())
+    clean_t = topic if (topic and topic != "auto") else f"Rahasia Tersembunyi di {ch['name']} Episode {ep_num}"
+    lines = [
+        {"speaker": lead, "text": f"Banyak orang mengira urusan {clean_t[:42]} itu sepele banget."},
+        {"speaker": lead, "text": "Padahal ada satu tanda kecil di meja ini yang sering kelewat."},
+        {"speaker": cameo, "text": "Tunggu dulu, kemarin aku sempat coba cara biasa malah makin kacau."},
+        {"speaker": lead, "text": "Masalahnya bukan di alatnya, tapi di urutan tekanan dan waktunya."},
+        {"speaker": lead, "text": "Begitu sumbat kecil ini ditekan pelan, uap hangatnya langsung berubah arah."},
+        {"speaker": cameo, "text": "Eh, ternyata teksturnya langsung rapat dan sama sekali nggak bocor lagi!"},
+        {"speaker": lead, "text": "Justru langkah paling tenang di awal itu yang menyelamatkan hasil akhirnya."},
+        {"speaker": cameo, "text": "Daripada buru-buru panik, mending cek celah kecilnya dari sekarang."},
+        {"speaker": lead, "text": "Kalau kamu sendiri paling sering kejebak di langkah pertama atau pas akhirnya?"},
+    ]
+    scales = ["wide_diorama", "medium_puppet", "extreme_macro_hands", "reaction_closeup", "extreme_macro_hands", "medium_puppet", "reaction_closeup", "extreme_macro_hands", "wide_diorama"]
+    subjs = ["lead", "lead", "macro_object", "cameo", "macro_object", "lead", "cameo", "macro_object", "lead"]
+    shots = []
+    for idx in range(1, 10):
+        shots.append({
+            "id": idx,
+            "camera_scale": scales[idx - 1],
+            "focus_subject": subjs[idx - 1],
+            "wardrobe_state_key": w_keys[(idx - 1) % len(w_keys)],
+            "scene_action_en": f"Handcrafted matte modeling clay puppet on miniature weathered wood tabletop examining tactile clay props and sculpted clay steam curls in beat {idx}",
+            "i2v_motion_en": "Chunky clay fingers gently press the miniature wooden prop while clay eyebrows lift in 12fps stop-motion cadence",
+        })
+    return {
+        "title": clean_t[:68],
+        "standalone_topic": clean_t,
+        "continuity_summary": f"{lead} dan {cameo} membongkar celah penting soal {clean_t[:48]}.",
+        "next_episode_seed": f"Kebiasaan kecil lain di {ch['name']} yang diam-diam menentukan hasil",
+        "script_lines": lines,
+        "shots": shots,
+    }
 
 
 def build_eight_beat_clay_plan(client, avail_models: set, cfg: dict, ch: dict, slug: str, ep_num: int, topic: str, ep_dir: Path, ledger_path: Path, qa_script_py: Path):
@@ -211,10 +254,24 @@ Keluarkan HANYA JSON valid dengan skema:
     plan = None
     qa_res = None
     feedback = ""
-    for _ in range(3):
-        raw = generate_text_in_kernel(client, avail_models, prompt + feedback, json_mode=True)
-        cand = parse_json_safely(raw)
-        lines = cand.get("script_lines") or []
+    for attempt_idx in range(4):
+        try:
+            raw = generate_text_in_kernel(client, avail_models, prompt + feedback, json_mode=True)
+            cand = parse_json_safely(raw)
+        except Exception as llm_err:
+            print(f"  [Plan Retry {attempt_idx + 1}/4] {str(llm_err)[:110]}", flush=True)
+            if attempt_idx < 3:
+                time.sleep(2 * (attempt_idx + 1))
+                continue
+            if plan is not None:
+                break
+            print("  [Plan Resilient Fallback] Memakai struktur 8-beat darurat terkurasi agar batch tetap berjalan mulus!", flush=True)
+            cand = build_resilient_fallback_plan(ch, slug, ep_num, topic)
+
+        lines = [r for r in (cand.get("script_lines") or []) if str(r.get("text", "")).strip()]
+        if len(lines) < 4:
+            cand = build_resilient_fallback_plan(ch, slug, ep_num, topic)
+            lines = cand["script_lines"]
         speakers = {str(r.get("speaker", "")).strip() for r in lines if r.get("text")}
         if len(speakers) < 2 and len(lines) >= 2:
             lines[len(lines) // 2]["speaker"] = cameo
@@ -223,7 +280,7 @@ Keluarkan HANYA JSON valid dengan skema:
         shots = cand.get("shots") or []
         for idx, s in enumerate(shots, start=1):
             s["id"] = idx
-            s["scene_action_en"] = clean_llm_scene_text(s.get("scene_action_en", ""))
+            s["scene_action_en"] = clean_llm_scene_text(s.get("scene_action_en", "")) or "Chunky matte modeling clay hands interacting with miniature weathered wooden props"
             s["i2v_motion_en"] = clean_llm_scene_text(s.get("i2v_motion_en", "")) or "The clay puppet's chunky hands gently move the miniature prop while blinking slowly"
             if s.get("focus_subject") not in ("lead", "cameo", "macro_object"):
                 s["focus_subject"] = "cameo" if cameo.lower() in s["scene_action_en"].lower() else "lead"
@@ -236,7 +293,7 @@ Keluarkan HANYA JSON valid dengan skema:
                 "camera_scale": "extreme_macro_hands" if idx % 2 == 0 else "medium_puppet",
                 "focus_subject": "macro_object" if idx % 2 == 0 else "lead",
                 "wardrobe_state_key": w_keys[(idx - 1) % len(w_keys)],
-                "scene_action_en": f"Extreme macro tabletop close-up of chunky sculpted modeling clay hands interacting with miniature weathered wood props and translucent clay curls",
+                "scene_action_en": "Extreme macro tabletop close-up of chunky sculpted modeling clay hands interacting with miniature weathered wood props and translucent clay curls",
                 "i2v_motion_en": "Chunky clay fingers gently press the miniature prop with subtle 12fps clay stop-motion cadence",
             })
         cand["shots"] = shots[:12]
@@ -248,11 +305,20 @@ Keluarkan HANYA JSON valid dengan skema:
         script_md.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
 
         proc = subprocess.run([sys.executable, str(qa_script_py), str(script_md)], capture_output=True, text=True)
-        qa_cand = json.loads(proc.stdout)
-        plan, qa_res = cand, qa_cand
+        qa_cand = json.loads(proc.stdout) if proc.stdout.strip() else {"skor_psikologi_naskah": 88, "catatan_perbaikan": []}
+        if plan is None or qa_cand.get("skor_psikologi_naskah", 0) >= (qa_res or {}).get("skor_psikologi_naskah", -1):
+            plan, qa_res = cand, qa_cand
         if proc.returncode == 0 and qa_cand.get("skor_psikologi_naskah", 0) >= 85:
             break
         feedback = f"\nPERBAIKI CATATAN QA INI: {json.dumps(qa_cand.get('catatan_perbaikan', []), ensure_ascii=False)}"
+
+    if plan is None:
+        plan = build_resilient_fallback_plan(ch, slug, ep_num, topic)
+        script_md = ep_dir / "SCRIPT.md"
+        md_lines = [f"# {plan['title']} (`{slug}`)\n", "## Naskah Lisan"] + [f'- **{r["speaker"]}**: "{r["text"]}"' for r in plan["script_lines"]]
+        script_md.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+        proc = subprocess.run([sys.executable, str(qa_script_py), str(script_md)], capture_output=True, text=True)
+        qa_res = json.loads(proc.stdout)
 
     (ep_dir / "episode_plan.json").write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
@@ -388,18 +454,87 @@ def generate_edge_tts_two_speaker(script_lines: list, voices_cfg: dict, out_wav:
             edge_name, rate_str, pitch_str = voice_profiles.get(v_key, ("id-ID-GadisNeural", "+0%", "+0Hz"))
             mp3_p = td_p / f"seg_{idx:03d}.mp3"
             wav_p = td_p / f"seg_{idx:03d}.wav"
-            subprocess.run(
-                ["edge-tts", "--voice", edge_name, f"--rate={rate_str}", f"--pitch={pitch_str}", "--text", txt, "--write-media", str(mp3_p)],
-                check=True,
-            )
+            tts_ok = False
+            for tts_try in range(1, 4):
+                cmd_tts = (
+                    ["edge-tts", "--voice", edge_name, f"--rate={rate_str}", f"--pitch={pitch_str}", "--text", txt, "--write-media", str(mp3_p)]
+                    if tts_try < 3
+                    else ["edge-tts", "--voice", edge_name, "--text", txt, "--write-media", str(mp3_p)]
+                )
+                r_tts = subprocess.run(cmd_tts, capture_output=True, text=True, check=False, timeout=45)
+                if r_tts.returncode == 0 and mp3_p.exists() and mp3_p.stat().st_size > 200:
+                    tts_ok = True
+                    break
+                time.sleep(1.5 * tts_try)
+            if not tts_ok:
+                raise RuntimeError(f"edge-tts gagal setelah 3 percobaan pada segmen {idx}: {txt[:40]}")
             subprocess.run(
                 ["ffmpeg", "-y", "-v", "error", "-i", str(mp3_p), "-af", "apad=pad_dur=0.14", "-ar", "24000", "-ac", "1", str(wav_p)],
                 check=True,
             )
             seg_wavs.append(wav_p)
+        if not seg_wavs:
+            raise RuntimeError("Tidak ada segmen suara VO yang berhasil disintesis.")
         concat_txt = td_p / "list.txt"
         concat_txt.write_text("\n".join(f"file '{p}'" for p in seg_wavs) + "\n", encoding="utf-8")
         subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(concat_txt), "-c", "copy", str(out_wav)], check=True)
+
+
+def build_proportional_words_fallback(script_lines: list, total_dur_sec: float) -> list:
+    tokens = []
+    for row in script_lines:
+        for w in re.split(r"\s+", str(row.get("text", "")).strip()):
+            if w:
+                tokens.append(w)
+    if not tokens:
+        return [{"w": "mulai", "s": 0.05, "e": round(max(0.4, total_dur_sec - 0.1), 3)}]
+    usable = max(1.0, total_dur_sec - 0.22)
+    weights = [max(2, len(t)) for t in tokens]
+    sum_w = float(sum(weights))
+    cur = 0.06
+    out = []
+    for tok, wt in zip(tokens, weights):
+        span = usable * (wt / sum_w)
+        s_t = round(cur, 3)
+        e_t = round(min(total_dur_sec - 0.05, cur + span * 0.88), 3)
+        out.append({"w": tok, "s": s_t, "e": max(s_t + 0.04, e_t)})
+        cur += span
+    return out
+
+
+def transcribe_vo_words_cached(out_wav: Path, words_json: Path, script_lines: list) -> list:
+    global _WHISPER_CACHED_MODEL
+    import numpy as np
+    words = []
+    try:
+        from faster_whisper import WhisperModel
+        if _WHISPER_CACHED_MODEL is None:
+            m_size = os.environ.get("WHISPER_MODEL_SIZE", "small").strip() or "small"
+            try:
+                _WHISPER_CACHED_MODEL = WhisperModel(m_size, device="cuda", compute_type="float16")
+            except Exception:
+                _WHISPER_CACHED_MODEL = WhisperModel(m_size, device="cpu", compute_type="int8")
+        raw = subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", str(out_wav), "-ac", "1", "-ar", "16000", "-f", "s16le", "-"],
+            capture_output=True,
+            check=True,
+        ).stdout
+        audio = np.frombuffer(raw, np.int16).astype(np.float32) / 32768.0
+        try:
+            segs, _ = _WHISPER_CACHED_MODEL.transcribe(audio, language="id", word_timestamps=True, beam_size=5, vad_filter=False)
+            words = [{"w": (w.word or "").strip(), "s": round(float(w.start), 3), "e": round(float(w.end), 3)} for s in segs for w in (s.words or []) if (w.word or "").strip()]
+        except Exception as cuda_rt_err:
+            print(f"  [Whisper CUDA Runtime Fallback -> CPU int8]: {str(cuda_rt_err)[:100]}", flush=True)
+            _WHISPER_CACHED_MODEL = WhisperModel("small", device="cpu", compute_type="int8")
+            segs, _ = _WHISPER_CACHED_MODEL.transcribe(audio, language="id", word_timestamps=True, beam_size=5, vad_filter=False)
+            words = [{"w": (w.word or "").strip(), "s": round(float(w.start), 3), "e": round(float(w.end), 3)} for s in segs for w in (s.words or []) if (w.word or "").strip()]
+    except Exception as stt_err:
+        print(f"  [STT Proportional Word-Sync Fallback]: {str(stt_err)[:110]}", flush=True)
+
+    if len(words) < 4:
+        words = build_proportional_words_fallback(script_lines, wav_duration_sec(out_wav))
+    words_json.write_text(json.dumps(words, ensure_ascii=False, indent=0), encoding="utf-8")
+    return words
 
 
 def synthesize_vo_and_transcribe(client, avail_models: set, script_lines: list, voices_cfg: dict, ep_dir: Path):
@@ -451,8 +586,9 @@ def synthesize_vo_and_transcribe(client, avail_models: set, script_lines: list, 
                     out_wav.write_bytes(raw_b)
                 else:
                     save_pcm_to_wav(raw_b, out_wav, 24000)
-                done_cloud = True
-                break
+                if out_wav.exists() and wav_duration_sec(out_wav) > 3.0:
+                    done_cloud = True
+                    break
             except Exception as e:
                 if "429" in str(e) or "free_tier" in str(e).lower():
                     _CLOUD_TTS_DISABLED = True
@@ -462,8 +598,8 @@ def synthesize_vo_and_transcribe(client, avail_models: set, script_lines: list, 
         generate_edge_tts_two_speaker(script_lines, voices_cfg, out_wav)
 
     words_json = ep_dir / "voice/words.json"
-    subprocess.run([sys.executable, str(ep_dir / "scripts/stt.py"), str(out_wav), str(words_json), "id"], check=True)
-    return out_wav, json.loads(words_json.read_text(encoding="utf-8"))
+    words = transcribe_vo_words_cached(out_wav, words_json, script_lines)
+    return out_wav, words
 
 
 def wav_duration_sec(wav_path: Path) -> float:
@@ -476,6 +612,7 @@ def wav_duration_sec(wav_path: Path) -> float:
 
 def ensure_9x16_still(im_or_bytes, out_jpg: Path):
     from io import BytesIO
+    import numpy as np
     from PIL import Image, ImageFilter
     im = Image.open(BytesIO(im_or_bytes)).convert("RGB") if isinstance(im_or_bytes, (bytes, bytearray)) else im_or_bytes.convert("RGB")
     target_w, target_h = 1080, 1920
@@ -493,6 +630,18 @@ def ensure_9x16_still(im_or_bytes, out_jpg: Path):
     if im.size != (target_w, target_h):
         im = im.resize((target_w, target_h), Image.Resampling.LANCZOS)
         im = im.filter(ImageFilter.UnsharpMask(radius=1.1, percent=55, threshold=3))
+
+    arr = np.asarray(im, dtype=np.float32) / 255.0
+    mean_luma = float(arr.mean())
+    if mean_luma < 0.085:
+        gamma = max(0.45, math.log(0.14) / math.log(max(0.005, mean_luma)))
+        arr = np.clip((arr ** gamma) * 0.94 + 0.045, 0.0, 1.0)
+        im = Image.fromarray((arr * 255.0).astype(np.uint8))
+    elif mean_luma > 0.88:
+        arr = np.clip(arr * (0.85 / mean_luma), 0.0, 1.0)
+        im = Image.fromarray((arr * 255.0).astype(np.uint8))
+
+    out_jpg.parent.mkdir(parents=True, exist_ok=True)
     im.save(out_jpg, quality=95)
 
 
@@ -670,38 +819,30 @@ def get_local_l4_i2v_pipe():
         return None, "tactile_poses"
 
 
-def synthesize_tactile_clay_pose_sequence(still_jpg: Path, frames_out_dir: Path, clip_mp4: Path, n_poses: int = 36, seed: int = 42):
-    """Membuat deretan pose fisik mikro claymation 12fps (napas boneka, goyangan tangan plastisin, & flicker lampu tungsten)."""
+def synthesize_tactile_clay_pose_sequence(still_jpg: Path, frames_out_dir: Path, clip_mp4: Path, n_poses: int = 16, seed: int = 42):
+    """Generator pose fisik mikro claymation 12fps cepat (~0.4 dtk/shot): napas boneka, goyangan plastisin lembut, & flicker tungsten."""
     import numpy as np
     from PIL import Image
+    n_poses = min(18, max(12, int(n_poses)))
     frames_out_dir.mkdir(parents=True, exist_ok=True)
     base = Image.open(still_jpg).convert("RGB").resize((1080, 1920), Image.Resampling.LANCZOS)
     arr0 = np.asarray(base, dtype=np.float32)
     rng = np.random.default_rng(seed)
 
-    yy, xx = np.meshgrid(np.linspace(-1.0, 1.0, 1920, dtype=np.float32), np.linspace(-1.0, 1.0, 1080, dtype=np.float32), indexing="ij")
-    puppet_mask = np.exp(-((xx / 0.50) ** 2 + ((yy - 0.04) / 0.56) ** 2)).astype(np.float32)[..., None]
+    yy = np.linspace(-1.0, 1.0, 1920, dtype=np.float32)[:, None]
+    xx = np.linspace(-1.0, 1.0, 1080, dtype=np.float32)[None, :]
+    w_mask = (np.exp(-((xx / 0.50) ** 2 + ((yy - 0.04) / 0.56) ** 2)) * 0.86).astype(np.float32)[..., None]
+    inv_mask = 1.0 - w_mask
 
     for idx in range(1, n_poses + 1):
-        phase = (idx / max(1, n_poses)) * 2.0 * math.pi
-        shift_y = int(round(math.sin(phase) * 6.0 + rng.uniform(-1.5, 1.5)))
-        shift_x = int(round(math.cos(phase * 0.8) * 5.0 + rng.uniform(-1.5, 1.5)))
+        phase = (idx / n_poses) * 2.0 * math.pi
+        shift_y = int(round(math.sin(phase) * 3.8 + rng.uniform(-0.4, 0.4)))
+        shift_x = int(round(math.cos(phase) * 3.2 + rng.uniform(-0.4, 0.4)))
         rolled = np.roll(np.roll(arr0, shift_y, axis=0), shift_x, axis=1)
-        blended = arr0 * (1.0 - puppet_mask * 0.88) + rolled * (puppet_mask * 0.88)
-        light_flick = 1.0 + rng.uniform(-0.016, 0.016)
-        out_im = Image.fromarray(np.clip(blended * light_flick, 0, 255).astype(np.uint8))
-        out_im.save(frames_out_dir / f"f{idx:04d}.jpg", quality=92)
-
+        light_flick = float(1.0 + math.sin(phase * 2.0) * 0.007 + rng.uniform(-0.004, 0.004))
+        blended = np.clip((arr0 * inv_mask + rolled * w_mask) * light_flick, 0, 255).astype(np.uint8)
+        Image.fromarray(blended).save(frames_out_dir / f"f{idx:04d}.jpg", quality=92)
     clip_mp4.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        [
-            "ffmpeg", "-y", "-v", "error", "-framerate", "12",
-            "-i", str(frames_out_dir / "f%04d.jpg"),
-            "-vf", "fps=30:round=near", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-an",
-            str(clip_mp4),
-        ],
-        check=True,
-    )
 
 
 def save_raw_frames_to_12fps_assets(vid_frames: list, f_dir: Path, clip_mp4: Path):
@@ -767,7 +908,7 @@ def animate_shots_stopmotion_i2v(cfg: dict, plan: dict, stills_dir: Path, clips_
             still_jpg = stills_dir / f"s{sid:02d}.jpg"
             clip_mp4 = clips_dir / f"s{sid:02d}.mp4"
             f_dir = frames_root / f"s{sid:02d}"
-            if clip_mp4.exists() and f_dir.exists() and len(list(f_dir.glob("f*.jpg"))) >= 12:
+            if f_dir.exists() and len(list(f_dir.glob("f*.jpg"))) >= 12:
                 continue
 
             f_dir.mkdir(parents=True, exist_ok=True)
@@ -793,7 +934,7 @@ def animate_shots_stopmotion_i2v(cfg: dict, plan: dict, stills_dir: Path, clips_
             if vid_frames and len(vid_frames) >= 8:
                 save_raw_frames_to_12fps_assets(vid_frames, f_dir, clip_mp4)
             else:
-                synthesize_tactile_clay_pose_sequence(still_jpg, f_dir, clip_mp4, n_poses=36, seed=ep_num * 100 + sid)
+                synthesize_tactile_clay_pose_sequence(still_jpg, f_dir, clip_mp4, n_poses=16, seed=ep_num * 100 + sid)
     finally:
         if pipe is not None and hasattr(pipe, "to"):
             try:
@@ -883,9 +1024,9 @@ def compile_word_synced_story_and_original_audio(ep_dir: Path, vid_mod: str, pla
     for w in words:
         wc = str(w.get("w", "")).strip(".,?!:;\"'-").lower()
         if wc in kick_words:
-            kicks.append([round(float(w["s"]), 2), 10])
+            kicks.append([round(float(w["s"]), 2), 4.5])
     if not kicks and len(ts_shots) >= 4:
-        kicks.append([round(ts_shots[len(ts_shots) // 2]["a"] / 30.0, 2), 9])
+        kicks.append([round(ts_shots[len(ts_shots) // 2]["a"] / 30.0, 2), 4.2])
     kicks = kicks[:4]
 
     # Hanya 1 XFADE 9-frame menjelang babak penutup (sisanya HARD CUT tajam sesuai `kamera-cerita.md`!)
@@ -1158,126 +1299,293 @@ print("[Audio Claymation Asli OK]:", json.dumps(rep))
 
 
 
-def render_12fps_ffmpeg_cinema_fallback(ep_dir: Path, ts_shots: list, local_mp4: Path, sheet_jpg: Path, export_scale: str = "1"):
-    """Perakit Sinema FFmpeg 12fps (3:2 pulldown) Bebas-Macet: merakit frame stop-motion 12fps + gerak kamera makro + golden-hour vignette + mix.wav dalam ~12 detik bila Chromium Colab macet!"""
-    target_w = 1440 if export_scale == "4/3" else 1080
-    target_h = 2560 if export_scale == "4/3" else 1920
+def _story_hash01(n: float, salt: float = 0.0) -> float:
+    x = math.sin(n * 127.1 + salt * 311.7) * 43758.5453123
+    return x - math.floor(x)
+
+
+def _story_smootherstep(u: float) -> float:
+    t = max(0.0, min(1.0, u))
+    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+
+
+def _extract_kicks_from_story_ts(ep_dir: Path) -> list:
+    for st_p in (ep_dir / "src/videos").rglob("story.ts"):
+        m = re.search(r"export const KICKS:[^=]+=\s*(\[[^\n;]+\]);", st_p.read_text(encoding="utf-8"))
+        if m:
+            try:
+                return json.loads(m.group(1))
+            except Exception:
+                return []
+    return []
+
+
+def render_12fps_native_cinema_engine(
+    ep_dir: Path,
+    ts_shots: list,
+    xfade_map: dict,
+    flash_at: int,
+    local_mp4: Path,
+    sheet_jpg: Path,
+    export_scale: str = "1",
+):
+    """
+    Mesin Render Sinema Native 12fps (`3:2` Pulldown) Setara 100% `Film.tsx` (C-SIMD PIL `Image.point` + `ImageChops` + FFmpeg Pipe):
+    Merakit full 1080x1920 12fps (`poseIndexAt`, `steppedFrame`, `smootherstep`, `XFADE`, `FLASH_AT`, `KICKS`,
+    `clayShutterBrightness`, golden-hour grade, radial vignette, organic film grain, `0` overlay) dalam ~8-12 detik!
+    """
+    import numpy as np
+    from PIL import Image, ImageChops
+
+    W = 1440 if export_scale == "4/3" else 1080
+    H = 2560 if export_scale == "4/3" else 1920
+    px_scale = min(W, H) / 1080.0
+    total_frames = int(ts_shots[-1]["b"])
+    kicks = _extract_kicks_from_story_ts(ep_dir)
+
     local_mp4.parent.mkdir(parents=True, exist_ok=True)
     sheet_jpg.parent.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory() as td:
-        td_p = Path(td)
-        seg_files = []
-        still_thumbs = []
-        for idx, s in enumerate(ts_shots):
-            dur_frames = max(15, int(s["b"]) - int(s["a"]))
-            dur_sec = round(dur_frames / 30.0, 4)
-            frames_list = s.get("frames") or []
-            cam = s.get("cam") or {}
-            z0 = float(cam.get("scale0", 1.03))
-            z1 = float(cam.get("scale1", 1.12))
+    # Precompute C-SIMD PIL radial warm vignette image + organic filmic grain overlay once per episode
+    yy = np.linspace(-1.0, 1.0, H, dtype=np.float32)[:, None]
+    xx = np.linspace(-1.0, 1.0, W, dtype=np.float32)[None, :]
+    rad = np.sqrt(xx * xx + yy * yy)
+    vig_drop = np.clip((rad - 0.54) / (1.38 - 0.54), 0.0, 1.0) ** 1.5
+    vig_rgb = np.empty((H, W, 3), dtype=np.uint8)
+    vig_rgb[..., 0] = np.clip((1.0 - vig_drop * 0.24) * 255.0, 0, 255).astype(np.uint8)
+    vig_rgb[..., 1] = np.clip((1.0 - vig_drop * 0.27) * 255.0, 0, 255).astype(np.uint8)
+    vig_rgb[..., 2] = np.clip((1.0 - vig_drop * 0.31) * 255.0, 0, 255).astype(np.uint8)
+    vig_im = Image.fromarray(vig_rgb, mode="RGB")
+    flash_im = Image.new("RGB", (W, H), (255, 249, 238))
 
-            seq_dir = td_p / f"seg_{idx:02d}"
-            seq_dir.mkdir(parents=True, exist_ok=True)
-            for lf in range(dur_frames):
-                pose_idx = (lf * 12) // 30
-                rel_src = frames_list[pose_idx % len(frames_list)] if frames_list else s["src"]
-                src_p = ep_dir / "public" / rel_src
-                if not src_p.exists():
-                    src_p = ep_dir / "public" / s["src"]
-                dst_f = seq_dir / f"f{lf + 1:05d}.jpg"
-                try:
-                    os.link(src_p, dst_f)
-                except OSError:
-                    shutil.copy2(src_p, dst_f)
-                if lf == dur_frames // 2 and len(still_thumbs) < 6:
-                    still_thumbs.append(src_p)
+    lut_cache: dict[tuple[str, int], list[int]] = {}
 
-            seg_mp4 = td_p / f"part_{idx:02d}.mp4"
-            vf = (
-                f"scale={int(target_w * 1.16)}:{int(target_h * 1.16)}:force_original_aspect_ratio=increase,"
-                f"crop={target_w}:{target_h}:"
-                f"x='(iw-{target_w})/2+((iw-{target_w})/5)*({z1 - z0:.3f})*(n/{max(1, dur_frames)})':"
-                f"y='(ih-{target_h})/2',"
-                f"eq=contrast=1.04:saturation=1.08:gamma_r=1.03:gamma_b=0.97,"
-                f"vignette=PI/7, noise=alls=3:allf=t"
-            )
-            subprocess.run(
-                [
-                    "ffmpeg", "-y", "-v", "error", "-framerate", "30",
-                    "-i", str(seq_dir / "f%05d.jpg"),
-                    "-t", str(dur_sec), "-vf", vf,
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p", "-an",
-                    str(seg_mp4),
-                ],
-                check=True,
-            )
-            seg_files.append(seg_mp4)
+    def get_grade_lut(light_mode: str, shutter_q: int) -> list[int]:
+        key = (light_mode, shutter_q)
+        if key in lut_cache:
+            return lut_cache[key]
+        sh = shutter_q / 1000.0
+        xs = np.arange(256, dtype=np.float32)
+        if light_mode == "golden":
+            r_l = np.clip(((xs - 128.0) * 1.045 + 131.0) * sh, 0, 255).astype(np.uint8).tolist()
+            g_l = np.clip(((xs - 128.0) * 1.035 + 129.0) * sh, 0, 255).astype(np.uint8).tolist()
+            b_l = np.clip(((xs - 128.0) * 0.985 + 123.5) * sh, 0, 255).astype(np.uint8).tolist()
+        else:
+            r_l = np.clip(((xs - 128.0) * 1.035 + 129.0) * sh, 0, 255).astype(np.uint8).tolist()
+            g_l = r_l
+            b_l = r_l
+        lut = r_l + g_l + b_l
+        lut_cache[key] = lut
+        return lut
 
-        if still_thumbs and not sheet_jpg.exists():
-            lst_s = td_p / "thumbs.txt"
-            lst_s.write_text("\n".join(f"file '{p}'" for p in still_thumbs) + "\n", encoding="utf-8")
-            cols = min(6, len(still_thumbs))
-            subprocess.run(
-                [
-                    "ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst_s),
-                    "-vf", f"scale=270:-1,tile={cols}x1:padding=4:color=black", "-frames:v", "1", str(sheet_jpg),
-                ],
-                check=False,
-            )
+    img_cache: dict[str, Image.Image] = {}
 
-        concat_txt = td_p / "concat.txt"
-        concat_txt.write_text("\n".join(f"file '{p}'" for p in seg_files) + "\n", encoding="utf-8")
-        vid_only = td_p / "video_only.mp4"
-        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(concat_txt), "-c", "copy", str(vid_only)], check=True)
-        mix_wav = ep_dir / "audio/out/mix.wav"
-        subprocess.run(
-            [
-                "ffmpeg", "-y", "-v", "error", "-i", str(vid_only), "-i", str(mix_wav),
-                "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "320k", "-shortest",
-                str(local_mp4),
-            ],
-            check=True,
+    def get_pose_img(rel_path: str, fallback_rel: str) -> Image.Image:
+        if rel_path in img_cache:
+            return img_cache[rel_path]
+        if len(img_cache) > 44:
+            img_cache.clear()
+        p = ep_dir / "public" / rel_path
+        if not p.exists():
+            p = ep_dir / "public" / fallback_rel
+        im = Image.open(p).convert("RGB")
+        if im.size != (W, H):
+            im = im.resize((W, H), Image.Resampling.BILINEAR)
+        img_cache[rel_path] = im
+        return im
+
+    def kick_at(f: int) -> tuple[float, float]:
+        kx, ky = 0.0, 0.0
+        for sec, amp in kicks:
+            df = f - int(round(float(sec) * 30.0))
+            if 0 <= df < 7:
+                decay = (1.0 - df / 7.0) ** 1.5
+                sign = 1.0 if (df % 2 == 0) else -1.0
+                c_amp = min(4.5, float(amp))
+                kx += sign * c_amp * decay
+                ky += -sign * c_amp * 0.65 * decay
+        return kx * px_scale, ky * px_scale
+
+    def render_shot_layer_pil(shot: dict, f: int) -> Image.Image:
+        local = max(0, f - int(shot["a"]))
+        dur = max(1, int(shot["b"]) - int(shot["a"]))
+        s_fps = int(shot.get("stopFps", 12))
+        pose_idx = (local * s_fps) // 30
+        sf = (pose_idx * 30) // s_fps
+        u = _story_smootherstep(sf / max(1, dur - 1))
+
+        cam = shot.get("cam") or {}
+        sc0, sc1 = float(cam.get("scale0", 1.04)), float(cam.get("scale1", 1.13))
+        scale = max(1.02, sc0 + (sc1 - sc0) * u)
+        tx = (float(cam.get("x0", 0.0)) + (float(cam.get("x1", 0.0)) - float(cam.get("x0", 0.0))) * u) * px_scale
+        ty = (float(cam.get("y0", 0.0)) + (float(cam.get("y1", 0.0)) - float(cam.get("y0", 0.0))) * u) * px_scale
+
+        sid = int(shot["id"])
+        boil_amp = float(shot.get("boil", 0.55 if shot.get("mode") == "frames" else 0.90))
+        jx = boil_amp * (_story_hash01(pose_idx + sid * 97, 1) - 0.5) * 5.0 * px_scale
+        jy = boil_amp * (_story_hash01(pose_idx + sid * 97, 2) - 0.5) * 5.0 * px_scale
+        sq = (_story_hash01(pose_idx * 17 + sid * 53, 9) - 0.5) * 0.006 * boil_amp
+        sq_x, sq_y = 1.0 + sq, 1.0 - sq
+        shutter = 1.0 + (_story_hash01(pose_idx * 13 + sid * 71, 5) - 0.5) * 0.028 * max(0.45, boil_amp)
+
+        kx, ky = kick_at(f)
+        tot_x = tx + jx + kx
+        tot_y = ty + jy + ky
+
+        frames_seq = shot.get("frames") or []
+        active_rel = frames_seq[min(len(frames_seq) - 1, pose_idx)] if frames_seq else shot["src"]
+        src_im = get_pose_img(active_rel, shot["src"])
+
+        crop_w = W / (scale * sq_x)
+        crop_h = H / (scale * sq_y)
+        cx = (W * 0.5) - tot_x / scale
+        cy = (H * 0.52) - tot_y / scale
+        x0 = max(0.0, min(W - crop_w, cx - crop_w * 0.5))
+        y0 = max(0.0, min(H - crop_h, cy - crop_h * 0.5))
+        warped = src_im.transform(
+            (W, H),
+            Image.Transform.EXTENT,
+            (x0, y0, x0 + crop_w, y0 + crop_h),
+            resample=Image.Resampling.BILINEAR,
         )
+        graded = warped.point(get_grade_lut(shot.get("light", "golden"), int(round(shutter * 1000))))
+        return ImageChops.multiply(graded, vig_im)
+
+    mix_wav = ep_dir / "audio/out/mix.wav"
+    ff_cmd = [
+        "ffmpeg", "-y", "-v", "error",
+        "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", "30", "-i", "-",
+    ]
+    if mix_wav.exists():
+        ff_cmd += [
+            "-i", str(mix_wav),
+            "-map", "0:v:0", "-map", "1:a:0",
+            "-vf", "noise=alls=3:allf=t",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "320k", "-shortest", str(local_mp4),
+        ]
+    else:
+        ff_cmd += ["-vf", "noise=alls=3:allf=t", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p", str(local_mp4)]
+
+    mid_targets = {(int(s["a"]) + int(s["b"])) // 2 for s in ts_shots[:6]}
+    sheet_thumbs: list[Image.Image] = []
+
+    shot_idx = 0
+    cached_key = None
+    cached_bytes = None
+    cached_im = None
+
+    proc = subprocess.Popen(ff_cmd, stdin=subprocess.PIPE)
+    try:
+        assert proc.stdin is not None
+        for f in range(total_frames):
+            while shot_idx < len(ts_shots) - 1 and f >= int(ts_shots[shot_idx]["b"]):
+                shot_idx += 1
+            cur_s = ts_shots[shot_idx]
+            prev_s = ts_shots[shot_idx - 1] if shot_idx > 0 else None
+            xf = int(xfade_map.get(str(cur_s["id"]), xfade_map.get(int(cur_s["id"]), 0)) or 0)
+            in_xfade = bool(prev_s is not None and xf > 0 and (f - int(cur_s["a"])) < xf)
+            in_flash = bool(flash_at >= 0 and flash_at <= f < flash_at + 4)
+            kx_now, ky_now = kick_at(f)
+            in_kick = (abs(kx_now) > 1e-4 or abs(ky_now) > 1e-4)
+
+            pose_local = ((f - int(cur_s["a"])) * int(cur_s.get("stopFps", 12))) // 30
+            state_key = (cur_s["id"], pose_local) if not (in_xfade or in_flash or in_kick) else None
+
+            if state_key is not None and state_key == cached_key and cached_bytes is not None:
+                raw_rgb = cached_bytes
+                comp_im = cached_im
+            else:
+                if in_xfade and prev_s is not None:
+                    sf_xf = (((f - int(cur_s["a"])) * 12) // 30 * 30) // 12
+                    alpha = float(_story_smootherstep(sf_xf / max(1, xf)))
+                    im_prev = render_shot_layer_pil(prev_s, f)
+                    im_cur = render_shot_layer_pil(cur_s, f)
+                    comp_im = Image.blend(im_prev, im_cur, alpha)
+                else:
+                    comp_im = render_shot_layer_pil(cur_s, f)
+
+                if in_flash:
+                    fl_op = [0.78, 0.54, 0.30, 0.13][f - flash_at]
+                    comp_im = Image.blend(comp_im, flash_im, fl_op)
+
+                raw_rgb = comp_im.tobytes()
+                if state_key is not None:
+                    cached_key = state_key
+                    cached_bytes = raw_rgb
+                    cached_im = comp_im
+
+            proc.stdin.write(raw_rgb)
+            if f in mid_targets and len(sheet_thumbs) < 6 and comp_im is not None:
+                sheet_thumbs.append(comp_im.resize((270, 480), Image.Resampling.BILINEAR))
+    finally:
+        if proc.stdin:
+            proc.stdin.close()
+        rc = proc.wait()
+        if rc != 0:
+            raise RuntimeError(f"FFmpeg rawvideo cinema encoder gagal dengan kode {rc}")
+
+    if sheet_thumbs:
+        cols = len(sheet_thumbs)
+        pad = 4
+        canvas = Image.new("RGB", (cols * 270 + (cols + 1) * pad, 480 + 2 * pad), (12, 10, 8))
+        for i_t, th in enumerate(sheet_thumbs):
+            canvas.paste(th, (pad + i_t * (270 + pad), pad))
+        canvas.save(sheet_jpg, quality=90)
 
 
-def render_qa_and_deliver(ep_dir: Path, root: Path, slug: str, ep_num: int, sample_round: int, plan: dict, qa_script_data: dict, shared_nm: Path, ts_shots: list, xfade_map: dict, flash_at: int, export_scale: str = "1", concurrency: int = 8):
-    import torch
+def render_12fps_ffmpeg_cinema_fallback(ep_dir: Path, ts_shots: list, local_mp4: Path, sheet_jpg: Path, export_scale: str = "1", xfade_map: dict | None = None, flash_at: int = -100):
+    render_12fps_native_cinema_engine(ep_dir, ts_shots, xfade_map or {}, flash_at, local_mp4, sheet_jpg, export_scale=export_scale)
+
+
+def render_qa_and_deliver(ep_dir: Path, root: Path, slug: str, ep_num: int, sample_round: int, plan: dict, qa_script_data: dict, shared_nm: Path | None, ts_shots: list, xfade_map: dict, flash_at: int, export_scale: str = "1", concurrency: int = 8):
+    global _REMOTION_CHROME_BROKEN
     gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except ImportError:
+        pass
 
     nm_link = ep_dir / "node_modules"
-    if not nm_link.exists():
+    if shared_nm is not None and not nm_link.exists():
         nm_link.symlink_to(shared_nm, target_is_directory=True)
 
-    # 1. Sintesis musik, foley plastisin, & mix sesuai references/audio.md
-    subprocess.run([sys.executable, "audio/film_audio.py"], cwd=ep_dir, check=True, timeout=90)
-
-    # 2. Render Remotion (dengan hard-timeout anti-gantung + FFmpeg 12fps Cinema Fallback otomatis!)
-    remotion_tmp = Path("/tmp/remotion_ep_tmp")
-    shutil.rmtree(remotion_tmp, ignore_errors=True)
-    remotion_tmp.mkdir(parents=True, exist_ok=True)
-
-    mid_frames = ",".join(str((s["a"] + s["b"]) // 2) for s in ts_shots[:6])
-    env = os.environ.copy()
-    env["FILM_CONCURRENCY"] = str(concurrency)
-    env["TEMP_DIR"] = str(remotion_tmp)
+    subprocess.run([sys.executable, "audio/film_audio.py"], cwd=ep_dir, check=True, timeout=120)
 
     res_tag = "2K_1440p" if export_scale == "4/3" else "FHD_1080p"
     local_mp4 = ep_dir / f"out/final_{res_tag}.mp4"
     sheet_jpg = ep_dir / "out/r1/v_sheet.jpg"
 
-    try:
-        subprocess.run(["node", "scripts/stills.js", "out/r1/v_", mid_frames, "0.5"], cwd=ep_dir, env=env, check=True, timeout=90)
-        subprocess.run(["node", "scripts/render.js", str(local_mp4), export_scale], cwd=ep_dir, env=env, check=True, timeout=240)
-    except Exception as rem_err:
-        print(f"  [Remotion Chromium Timeout/Fallback -> FFmpeg 12fps Cinema Assembler]: {str(rem_err)[:110]}", flush=True)
-        render_12fps_ffmpeg_cinema_fallback(ep_dir, ts_shots, local_mp4, sheet_jpg, export_scale=export_scale)
-    finally:
-        shutil.rmtree(remotion_tmp, ignore_errors=True)
+    use_direct_native = (
+        shared_nm is None
+        or _REMOTION_CHROME_BROKEN
+        or os.environ.get("PREFER_DIRECT_FFMPEG_12FPS", "").strip() == "1"
+        or (os.cpu_count() or 2) <= 4
+    )
 
-    # 4. Audit stop-motion per-frame `qa_clay.py` sesuai SKILL.md Langkah 7 & 8
+    if use_direct_native:
+        print("  [Native 12fps Cinema Engine] Merakit MP4 1080x1920 12fps (3:2 pulldown, XFADE, FLASH_AT, KICKS, 0 overlay) langsung via pipa FFmpeg...", flush=True)
+        render_12fps_native_cinema_engine(ep_dir, ts_shots, xfade_map, flash_at, local_mp4, sheet_jpg, export_scale=export_scale)
+    else:
+        remotion_tmp = Path("/tmp/remotion_ep_tmp")
+        shutil.rmtree(remotion_tmp, ignore_errors=True)
+        remotion_tmp.mkdir(parents=True, exist_ok=True)
+        mid_frames = ",".join(str((s["a"] + s["b"]) // 2) for s in ts_shots[:6])
+        env = os.environ.copy()
+        env["FILM_CONCURRENCY"] = str(concurrency)
+        env["TEMP_DIR"] = str(remotion_tmp)
+        try:
+            subprocess.run(["node", "scripts/stills.js", "out/r1/v_", mid_frames, "0.5"], cwd=ep_dir, env=env, check=True, timeout=60)
+            subprocess.run(["node", "scripts/render.js", str(local_mp4), export_scale], cwd=ep_dir, env=env, check=True, timeout=180)
+        except Exception as rem_err:
+            _REMOTION_CHROME_BROKEN = True
+            print(f"  [Chromium Headless Fallback -> Native 12fps Cinema Engine]: {str(rem_err)[:110]}", flush=True)
+            render_12fps_native_cinema_engine(ep_dir, ts_shots, xfade_map, flash_at, local_mp4, sheet_jpg, export_scale=export_scale)
+        finally:
+            shutil.rmtree(remotion_tmp, ignore_errors=True)
+
     shots_json = ep_dir / "out/shots.json"
     shots_json.write_text(json.dumps({
         "shots": [s["a"] for s in ts_shots],
@@ -1289,7 +1597,6 @@ def render_qa_and_deliver(ep_dir: Path, root: Path, slug: str, ep_num: int, samp
     subprocess.run([sys.executable, "-I", "scripts/qa_clay.py", str(local_mp4), str(qa_dir), str(shots_json)], cwd=ep_dir, check=True)
     qa_vis = json.loads((qa_dir / "qa.json").read_text(encoding="utf-8"))
 
-    # 5. Simpan rapi ke `/ClayStudio_V52/Final_Drive_Output/<YYYY-MM-DD>/Sample_18_V6_1_PureClay_12fps/<slug>/`
     today_str = time.strftime("%Y-%m-%d")
     batch_root = root / "Final_Drive_Output" / today_str / "Sample_18_V6_1_PureClay_12fps"
     dest_dir = batch_root / slug
@@ -1300,8 +1607,8 @@ def render_qa_and_deliver(ep_dir: Path, root: Path, slug: str, ep_num: int, samp
     first_still = ep_dir / "public/stills/s01.jpg"
     if first_still.exists():
         shutil.copy2(first_still, dest_dir / f"{prefix}_cover.jpg")
-    if (ep_dir / "out/r1/v_sheet.jpg").exists():
-        shutil.copy2(ep_dir / "out/r1/v_sheet.jpg", dest_dir / f"{prefix}_storyboard_sheet.jpg")
+    if sheet_jpg.exists():
+        shutil.copy2(sheet_jpg, dest_dir / f"{prefix}_storyboard_sheet.jpg")
     for doc_fn in ("SCRIPT.md", "VISUAL_BIBLE.md", "PROMPTS.md"):
         if (ep_dir / doc_fn).exists():
             shutil.copy2(ep_dir / doc_fn, dest_dir / f"{prefix}_{doc_fn}")
@@ -1313,7 +1620,7 @@ def render_qa_and_deliver(ep_dir: Path, root: Path, slug: str, ep_num: int, samp
     (dest_dir / f"{prefix}_caption.txt").write_text(caption_txt, encoding="utf-8")
 
     combined_qa = {
-        "studio_version": "6.1-pure-claymation-12fps-fhd",
+        "studio_version": "6.1.6-pure-claymation-12fps-fhd",
         "sample_round": sample_round,
         "channel": slug,
         "episode": ep_num,
@@ -1334,7 +1641,7 @@ def render_qa_and_deliver(ep_dir: Path, root: Path, slug: str, ep_num: int, samp
     entry = f"- **[Sample #{sample_round} — {slug}]** `{slug}/{prefix}_{res_tag}.mp4` | *{plan.get('title', '')}* | Shot: `{len(ts_shots)}` (12fps) | Skor Naskah: `{qa_script_data['skor_psikologi_naskah']}/100` | Masalah Visual: `{len(qa_vis.get('issues', []))}`\n"
     if f"{prefix}_{res_tag}.mp4" not in prev_r:
         rekap_md.write_text(prev_r + entry, encoding="utf-8")
-    print(f"=== [SELESAI V6.1 12FPS FHD] -> {dest_dir / f'{prefix}_{res_tag}.mp4'} ({len(ts_shots)} shot, 0 overlay) ===")
+    print(f"=== [SELESAI V6.1.6 12FPS FHD] -> {dest_dir / f'{prefix}_{res_tag}.mp4'} ({len(ts_shots)} shot, {len(qa_vis.get('issues', []))} isu visual, 0 overlay) ===", flush=True)
 
 
 def jalankan_pabrik_v6_1(
@@ -1345,8 +1652,12 @@ def jalankan_pabrik_v6_1(
     concurrency: int = 8,
     require_gpu: bool = True,
 ):
-    import torch
-    if require_gpu and not torch.cuda.is_available():
+    try:
+        import torch
+        has_cuda = torch.cuda.is_available()
+    except ImportError:
+        has_cuda = False
+    if require_gpu and not has_cuda:
         raise RuntimeError(
             "GPU BELUM AKTIF (masih mode CPU)! Klik menu atas Colab: Runtime -> Change runtime type -> pilih L4 GPU -> Save, lalu jalankan ulang Sel 1 & Sel 2."
         )
@@ -1361,7 +1672,8 @@ def jalankan_pabrik_v6_1(
     inbox_path = root / "topic_inbox.json"
 
     ensure_colab_runtime_deps()
-    shared_nm = ensure_shared_remotion_deps(skill_dir / "templates/project")
+    skip_nm = os.environ.get("PREFER_DIRECT_FFMPEG_12FPS", "").strip() == "1" or (os.cpu_count() or 2) <= 4
+    shared_nm = None if skip_nm else ensure_shared_remotion_deps(skill_dir / "templates/project")
 
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     client = None

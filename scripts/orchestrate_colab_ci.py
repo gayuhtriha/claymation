@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
 """
-Orkestrator GitHub Actions -> Google Colab CLI Headless (`scripts/orchestrate_colab_ci.py`):
-1. Membaca & memulihkan otomatis `COLAB_ADC_JSON` dari berbagai format salinan terminal Cloud Shell:
-   - JSON penuh `{ ... }` (termasuk baris panjang yang terpotong terminal),
-   - Potongan isi JSON yang tidak sengaja tersalin tanpa kurung kurawal `{` atau `}`,
-   - Base64 JSON, maupun
-   - Baris `refresh_token` (`1//...`) saja (otomatis dilengkapi dengan OAuth client publik bawaan `google-colab-cli` / `gcloud`),
-   serta memberikan diagnostik bentuk (tanpa pernah mencetak isi rahasia) bila yang tersimpan ternyata path file atau kode sekali pakai.
-2. Membuat GitHub Release `render-<job_id>` secara idempoten.
-3. Menyewa VM GPU L4 (`colab --auth=adc new -s <session> --gpu L4`, fallback A100/T4).
-4. Menjalankan `headless_colab_worker.py` sebagai daemon (`start_new_session=True`) dengan polling 20 detik anti-timeout.
-5. Menarik balik ledger & ringkasan, memverifikasi MP4 di GitHub Releases, dan SELALU mematikan GPU (`colab stop`) di `finally`.
+Orkestrator GitHub Actions -> Google Colab CLI Headless (`scripts/orchestrate_colab_ci.py` — V6.1.6):
+1. Memulihkan otomatis `COLAB_ADC_JSON` dari segala format salinan Cloud Shell (JSON utuh, tanpa kurung kurawal luar, Base64, atau refresh_token).
+2. Membersihkan sesi `clay-*` lama di server Colab (mendukung output tabel Rich `google-colab-cli` maupun bracket `[clay-*]`).
+3. Menyewa VM GPU (`L4` -> `A100` -> `T4`), mengunggah `.clay_job_env.json` (lengkap dengan `CUSTOM_TOPIC`, `TOPIC_INBOX`, `CONTINUITY_LEDGER` segar)
+   dan `headless_colab_worker.py`, lalu meluncurkan daemon latar belakang (`start_new_session=True`).
+4. Memantau progres 100% melalui **GitHub Releases API** (`GET /repos/{owner_repo}/releases/{release_id}` + unduh aset via `/releases/assets/{id}`
+   `Accept: application/octet-stream` bebas cache CDN) — **0 ketergantungan pada `colab download`**, sehingga 100% kebal terhadap bug kedaluwarsa
+   proxy token 20 menit (`google-colab-cli` Issue #140) maupun hang `colab exec` (`Issue #183`)!
+5. Mengirim ping keepalive non-fatal (`timeout=20s`, `check=False`) setiap 60 detik agar kernel Colab tidak diputus idle, dilengkapi detektor stall,
+   dan SELALU mematikan runtime GPU (`colab stop`) di blok `finally:`.
 """
 import base64
 import importlib.resources
@@ -28,7 +27,7 @@ import urllib.request
 from pathlib import Path
 import yaml
 
-UA = "ClayStudio-ColabCLI-Orchestrator/6.1.2"
+UA = "ClayStudio-ColabCLI-Orchestrator/6.1.6"
 DEFAULT_GCLOUD_CLIENT_ID = "764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com"
 DEFAULT_GCLOUD_CLIENT_SECRET = "d-FL95Q19q7MQmFpd7hHD0Ty"
 
@@ -155,15 +154,6 @@ def parse_and_heal_adc_json(raw_txt: str) -> dict:
         "looks_like_github_pat": (compact.startswith(pat_prefix) or compact.startswith("github_pat_")),
     }
     hint = "Pastikan yang disimpan ke COLAB_ADC_JSON adalah OUTPUT JSON dari perintah `cat /tmp/.../application_default_credentials.json` (yang memuat `\"refresh_token\": \"1//...\"`)."
-    if diag["looks_like_filepath"] or diag["looks_like_shell_command"]:
-        hint = "Terdeteksi PATH FILE atau PERINTAH SHELL di dalam COLAB_ADC_JSON, bukan isi berkas JSON-nya! Jalankan `cat /tmp/.../application_default_credentials.json` di Cloud Shell lalu salin isi `{ ... }`-nya."
-    elif diag["looks_like_one_time_oauth_code_4_slash"]:
-        hint = "Terdeteksi KODE VERIFIKASI SEKALI PAKAI (`4/...`) di dalam COLAB_ADC_JSON, bukan berkas `application_default_credentials.json` hasil akhirnya!"
-    elif diag["looks_like_gemini_api_key"]:
-        hint = "Terdeteksi GEMINI_API_KEY (`AIza...`) tertukar masuk ke dalam secret COLAB_ADC_JSON!"
-    elif diag["looks_like_github_pat"]:
-        hint = "Terdeteksi GitHub Token tertukar masuk ke dalam secret COLAB_ADC_JSON!"
-
     raise ValueError(f"COLAB_ADC_JSON belum berisi refresh_token OAuth Google Colab. Diagnostik aman: {json.dumps(diag)} | Solusi: {hint}")
 
 
@@ -177,33 +167,44 @@ def gh_api(method: str, url: str, token: str, payload: dict | None = None):
     }
     if data is not None:
         headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        raw = resp.read().decode("utf-8")
-        return json.loads(raw) if raw.strip() else {}
+
+    for attempt in range(1, 4):
+        try:
+            req = urllib.request.Request(url, data=data, headers=headers, method=method)
+            with urllib.request.urlopen(req, timeout=35) as resp:
+                raw = resp.read().decode("utf-8")
+                return json.loads(raw) if raw.strip() else {}
+        except urllib.error.HTTPError as he:
+            if he.code in (500, 502, 503, 504) and attempt < 3:
+                time.sleep(3 * attempt)
+                continue
+            raise
+        except (urllib.error.URLError, TimeoutError) as ne:
+            if attempt < 3:
+                time.sleep(3 * attempt)
+                continue
+            raise ne
 
 
-def upload_release_file(owner_repo: str, release_id: int, token: str, local_p: Path) -> str:
-    if not local_p.exists():
-        return ""
-    name = local_p.name
-    mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
-    raw = local_p.read_bytes()
-    up_url = f"https://uploads.github.com/repos/{owner_repo}/releases/{release_id}/assets?name={urllib.parse.quote(name)}"
-    req = urllib.request.Request(
-        up_url,
-        data=raw,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-            "Content-Type": mime,
-            "Content-Length": str(len(raw)),
-            "User-Agent": UA,
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=180) as resp:
-        return json.loads(resp.read().decode("utf-8")).get("browser_download_url", "")
+def download_release_asset_bytes(asset_obj: dict, token: str) -> bytes:
+    """Unduh isi aset langsung via endpoint API `/releases/assets/{id}` (`Accept: application/octet-stream`) agar 100% bebas cache CDN!"""
+    api_asset_url = asset_obj.get("url") or asset_obj.get("browser_download_url")
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/octet-stream",
+        "User-Agent": UA,
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    for attempt in range(1, 4):
+        try:
+            req = urllib.request.Request(api_asset_url, headers=headers, method="GET")
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                return resp.read()
+        except Exception:
+            if attempt == 3:
+                raise
+            time.sleep(2 * attempt)
+    return b""
 
 
 def run_colab(args: list, env: dict, check: bool = True, capture: bool = True, timeout_sec: int = 90) -> subprocess.CompletedProcess:
@@ -211,7 +212,7 @@ def run_colab(args: list, env: dict, check: bool = True, capture: bool = True, t
     try:
         res = subprocess.run(cmd, env=env, text=True, capture_output=capture, check=False, timeout=timeout_sec)
     except subprocess.TimeoutExpired as te:
-        print(f"[colab TIMEOUT after {timeout_sec}s] Killing spinning CLI process: {' '.join(args)}", flush=True)
+        print(f"[colab TIMEOUT after {timeout_sec}s] Menghentikan proses CLI lokal: {' '.join(args)}", flush=True)
         if check:
             raise
         out_str = te.stdout.decode("utf-8", errors="replace") if isinstance(te.stdout, (bytes, bytearray)) else (te.stdout or "")
@@ -242,6 +243,7 @@ def main():
     adc_obj = parse_and_heal_adc_json(raw_adc)
 
     runner_tmp = Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir())
+    runner_tmp.mkdir(parents=True, exist_ok=True)
     adc_path = runner_tmp / "colab_adc_credentials.json"
     fd = os.open(str(adc_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -259,16 +261,16 @@ def main():
     session_file = runner_tmp / "active_colab_session.txt"
     session_file.write_text(session_name, encoding="utf-8")
 
-    # Bersihkan sesi `clay-*` lama bila masih ada yang aktif di server Colab
-    sess_list_res = run_colab(["sessions"], colab_env, check=False)
-    if sess_list_res.stdout:
-        for m_old in re.findall(r"\[(clay-[a-z0-9\-]+)\]", sess_list_res.stdout):
-            if m_old != session_name:
-                print(f"  [Cleanup Stale Session] Mematikan sesi lama `{m_old}`...", flush=True)
-                run_colab(["stop", "-s", m_old], colab_env, check=False)
+    # Bersihkan seluruh sesi `clay-*` lama (cocok baik untuk tabel Rich `│ clay-... │` maupun `[clay-...]`)
+    sess_list_res = run_colab(["sessions"], colab_env, check=False, timeout_sec=45)
+    sess_text = ((sess_list_res.stdout or "") + "\n" + (sess_list_res.stderr or ""))
+    for m_old in sorted(set(re.findall(r"\b(clay-[a-z0-9\-]{6,})\b", sess_text))):
+        if m_old != session_name:
+            print(f"  [Cleanup Stale Session] Mematikan sesi lama `{m_old}`...", flush=True)
+            run_colab(["stop", "-s", m_old], colab_env, check=False, timeout_sec=45)
 
     print("=== [1/6] Memeriksa Saldo Compute Units Akun Google Colab (`colab --auth=adc usage`) ===", flush=True)
-    usage_res = run_colab(["usage"], colab_env, check=False)
+    usage_res = run_colab(["usage"], colab_env, check=False, timeout_sec=45)
     if usage_res.stdout:
         print(usage_res.stdout.strip(), flush=True)
     if usage_res.returncode != 0:
@@ -279,8 +281,9 @@ def main():
     release_tag = f"render-{job_id}"
     channels = params.get("channels", "all")
     eps = int(params.get("episodes_per_channel", 3))
+    custom_topic = (job.get("custom_topic") or "").strip()
     rel_body_init = (
-        f"### Produksi Headless Google Colab L4 Sedang Berjalan (`{job_id}`)\n"
+        f"### Produksi Headless Google Colab GPU Sedang Berjalan (`{job_id}`)\n"
         f"- **Target**: `{channels}` ({eps} video/niche, Full HD `1080x1920`, `12 fps` kadens `3:2`, 0 overlay)\n"
         f"- Setiap berkas `.mp4` otomatis muncul di bawah ini begitu masing-masing episode selesai dirender di GPU Colab.\n"
     )
@@ -314,7 +317,7 @@ def main():
     try:
         for gpu_type in gpu_order:
             max_tries = 2 if gpu_type == "T4" else 1
-            alloc_timeout = 110 if gpu_type == "T4" else 65
+            alloc_timeout = 110 if gpu_type == "T4" else 70
             for attempt in range(1, max_tries + 1):
                 print(f"=== [3/6] Menyewa Runtime Google Colab `--gpu {gpu_type}` (Percobaan {attempt}/{max_tries}, Sesi: `{session_name}`) ===", flush=True)
                 res_new = run_colab(["new", "-s", session_name, "--gpu", gpu_type], colab_env, check=False, timeout_sec=alloc_timeout)
@@ -325,13 +328,16 @@ def main():
                     break
                 combined_err = ((res_new.stdout or "") + " " + (res_new.stderr or "")).strip()
                 print(f"  [Info] Gagal alokasi {gpu_type}: {combined_err[:280]}", flush=True)
-                run_colab(["stop", "-s", session_name], colab_env, check=False)
-                time.sleep(10)
+                run_colab(["stop", "-s", session_name], colab_env, check=False, timeout_sec=40)
+                time.sleep(8)
             if allocated_gpu:
                 break
 
         if not allocated_gpu:
             raise RuntimeError(f"Tidak berhasil mendapatkan GPU Colab ({gpu_order}). Cek saldo Compute Units atau batas sesi aktif.")
+
+        ledger_now = json.loads((repo_root / "queue/continuity_ledger.json").read_text(encoding="utf-8"))
+        inbox_now = json.loads((repo_root / "queue/topic_inbox.json").read_text(encoding="utf-8"))
 
         job_env_local = runner_tmp / "clay_job_env.json"
         fd_e = os.open(str(job_env_local), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -345,18 +351,22 @@ def main():
                     "JOB_ID": job_id,
                     "CHANNELS": channels,
                     "EPISODES_PER_CHANNEL": eps,
+                    "CUSTOM_TOPIC": custom_topic,
                     "EXPORT_SCALE": str(params.get("export_scale", "1")),
                     "CONCURRENCY": int(params.get("concurrency", 8)),
+                    "CONTINUITY_LEDGER": ledger_now,
+                    "TOPIC_INBOX": inbox_now,
                 },
                 f_env,
             )
 
-        run_colab(["upload", "-s", session_name, str(job_env_local), "/content/.clay_job_env.json"], colab_env, check=True)
+        run_colab(["upload", "-s", session_name, str(job_env_local), "/content/.clay_job_env.json"], colab_env, check=True, timeout_sec=60)
         job_env_local.unlink(missing_ok=True)
         run_colab(
             ["upload", "-s", session_name, str(repo_root / "scripts/headless_colab_worker.py"), "/content/headless_colab_worker.py"],
             colab_env,
             check=True,
+            timeout_sec=60,
         )
 
         launcher_py = runner_tmp / "launch_daemon.py"
@@ -369,76 +379,88 @@ def main():
             "print(f'[Daemon Launched] PID={p.pid} di VM Colab GPU')\n",
             encoding="utf-8",
         )
-        launch_res = run_colab(["exec", "-s", session_name, "-f", str(launcher_py)], colab_env, check=True)
+        launch_res = run_colab(["exec", "-s", session_name, "-f", str(launcher_py)], colab_env, check=True, timeout_sec=60)
         print(f"=== [4/6] Worker Latar Belakang Berjalan di GPU {allocated_gpu}: {(launch_res.stdout or '').strip()} ===", flush=True)
 
-        offset = 0
-        consecutive_poll_errors = 0
-        poll_interval = int(spec.get("headless_automation", {}).get("poll_interval_sec", 20))
-        local_log_snap = runner_tmp / "remote_worker.log"
-        local_status_snap = runner_tmp / "remote_worker_status.json"
+        poll_interval = int(spec.get("headless_automation", {}).get("poll_interval_sec", 25))
+        max_stall_sec = int(spec.get("headless_automation", {}).get("max_stall_sec", 1200))
+        keepalive_py = runner_tmp / "keepalive_ping.py"
+        keepalive_py.write_text("import os; print('KEEPALIVE_OK', os.path.exists('/content/worker.pid'))\n", encoding="utf-8")
+
+        seen_asset_ids: set[int] = set()
+        printed_deliverables: set[str] = set()
+        last_heartbeat_id = 0
+        last_printed_log_line = ""
+        last_activity_ts = time.time()
+        summary = None
+        tick_no = 0
 
         while True:
             time.sleep(poll_interval)
-            dl_log = run_colab(
-                ["download", "-s", session_name, "/content/worker.log", str(local_log_snap)],
-                colab_env,
-                check=False,
-                timeout_sec=45,
-            )
-            dl_st = run_colab(
-                ["download", "-s", session_name, "/content/worker_status.json", str(local_status_snap)],
-                colab_env,
-                check=False,
-                timeout_sec=45,
-            )
+            tick_no += 1
 
-            if dl_log.returncode != 0 and dl_st.returncode != 0:
-                consecutive_poll_errors += 1
-                err_txt = ((dl_st.stdout or "") + " " + (dl_st.stderr or "")).strip()
-                print(f"  [REST Poll Retry {consecutive_poll_errors}/8] {err_txt[:180]}", flush=True)
-                if consecutive_poll_errors >= 8:
-                    raise RuntimeError("Koneksi REST ke sesi Colab GPU gagal 8 kali berturut-turut.")
-                continue
+            # Non-fatal kernel keepalive setiap ~75 detik agar kernel Colab tidak dianggap idle (timeout 20s memutus Issue #183)
+            if tick_no % 3 == 0:
+                run_colab(["exec", "-s", session_name, "-f", str(keepalive_py)], colab_env, check=False, timeout_sec=20)
 
-            consecutive_poll_errors = 0
-            if local_log_snap.exists():
-                raw_bytes = local_log_snap.read_bytes()
-                if len(raw_bytes) > offset:
-                    new_txt = raw_bytes[offset:].decode("utf-8", errors="replace")
-                    offset = len(raw_bytes)
-                    sys.stdout.write(new_txt)
-                    if not new_txt.endswith("\n"):
-                        sys.stdout.write("\n")
-                    sys.stdout.flush()
+            rel_state = gh_api("GET", f"https://api.github.com/repos/{owner_repo}/releases/{release_id}", gh_token)
+            rel_assets = {a["name"]: a for a in rel_state.get("assets", [])}
 
-            st = {}
-            if local_status_snap.exists():
-                try:
-                    st = json.loads(local_status_snap.read_text(encoding="utf-8"))
-                except Exception:
-                    st = {}
+            for aname, aobj in sorted(rel_assets.items()):
+                aid = int(aobj.get("id") or 0)
+                if aid and aid not in seen_asset_ids:
+                    seen_asset_ids.add(aid)
+                    last_activity_ts = time.time()
+                if aname not in ("worker_heartbeat.json",) and aname not in printed_deliverables:
+                    printed_deliverables.add(aname)
+                    print(
+                        f"  [ASET MENDARAT DI RELEASE] {aname} ({round(aobj.get('size', 0)/(1024*1024), 2)} MB) -> {aobj.get('browser_download_url')}",
+                        flush=True,
+                    )
 
-            state = st.get("state", "RUNNING")
-            if state == "COMPLETED":
-                print("=== [5/6] Worker Colab Melaporkan COMPLETED! Menarik Ledger & Ringkasan... ===", flush=True)
+            if "worker_heartbeat.json" in rel_assets:
+                hb_asset = rel_assets["worker_heartbeat.json"]
+                hb_id = int(hb_asset.get("id") or 0)
+                if hb_id != last_heartbeat_id:
+                    last_heartbeat_id = hb_id
+                    last_activity_ts = time.time()
+                    try:
+                        hb_obj = json.loads(download_release_asset_bytes(hb_asset, gh_token).decode("utf-8"))
+                        tail = hb_obj.get("log_tail") or []
+                        print(
+                            f"  [Heartbeat +{int(hb_obj.get('elapsed_sec', 0))}s | {hb_obj.get('completed_count', 0)}/{hb_obj.get('total_planned', 0)} MP4] {hb_obj.get('stage', '')}",
+                            flush=True,
+                        )
+                        if tail and tail[-1] != last_printed_log_line:
+                            last_printed_log_line = tail[-1]
+                            print(f"    [VM Log] {last_printed_log_line}", flush=True)
+                    except Exception:
+                        pass
+
+            if "worker_failed.json" in rel_assets:
+                f_bytes = download_release_asset_bytes(rel_assets["worker_failed.json"], gh_token)
+                f_obj = json.loads(f_bytes.decode("utf-8", errors="replace"))
+                raise RuntimeError(f"Worker Colab melaporkan error: {f_obj.get('error')}\n{f_obj.get('traceback', '')}")
+
+            if "worker_summary.json" in rel_assets:
+                print("=== [5/6] `worker_summary.json` Mendarat di GitHub Release! Batch Selesai 100%! ===", flush=True)
+                s_bytes = download_release_asset_bytes(rel_assets["worker_summary.json"], gh_token)
+                summary = json.loads(s_bytes.decode("utf-8"))
+                if "continuity_ledger.json" in rel_assets:
+                    (repo_root / "queue/continuity_ledger.json").write_bytes(
+                        download_release_asset_bytes(rel_assets["continuity_ledger.json"], gh_token)
+                    )
+                if "topic_inbox.json" in rel_assets:
+                    (repo_root / "queue/topic_inbox.json").write_bytes(
+                        download_release_asset_bytes(rel_assets["topic_inbox.json"], gh_token)
+                    )
                 break
-            if state == "FAILED":
-                raise RuntimeError(f"Produksi di VM Colab gagal: {st.get('message')}")
 
-        summary_local = runner_tmp / "worker_summary.json"
-        run_colab(["download", "-s", session_name, "/content/clay_headless_studio/continuity_ledger.json", str(repo_root / "queue/continuity_ledger.json")], colab_env, check=True)
-        run_colab(["download", "-s", session_name, "/content/clay_headless_studio/topic_inbox.json", str(repo_root / "queue/topic_inbox.json")], colab_env, check=True)
-        run_colab(["download", "-s", session_name, "/content/worker_summary.json", str(summary_local)], colab_env, check=True)
-
-        summary = json.loads(summary_local.read_text(encoding="utf-8"))
-        for ep_item in summary.get("episodes", []):
-            if not ep_item.get("mp4_download_url") and ep_item.get("mp4_remote_path"):
-                fallback_mp4 = runner_tmp / ep_item["mp4_name"]
-                dl_r = run_colab(["download", "-s", session_name, ep_item["mp4_remote_path"], str(fallback_mp4)], colab_env, check=False)
-                if dl_r.returncode == 0 and fallback_mp4.exists():
-                    ep_item["mp4_download_url"] = upload_release_file(owner_repo, release_id, gh_token, fallback_mp4)
-                    fallback_mp4.unlink(missing_ok=True)
+            stall_elapsed = time.time() - last_activity_ts
+            if stall_elapsed > max_stall_sec:
+                raise RuntimeError(
+                    f"VM Colab tidak mengirim pembaruan heartbeat/aset selama {int(stall_elapsed)} detik (> {max_stall_sec} dtk). Menghentikan sesi agar hemat Compute Unit."
+                )
 
         md_rows = [
             f"## Hasil Produksi Otomatis ClayStudio V6.1 (`{job_id}`)",
@@ -483,10 +505,10 @@ def main():
 
     finally:
         print(f"=== [6/6 TEARDOWN WAJIB] Mematikan Runtime Colab `{session_name}` (`colab --auth=adc stop`) ===", flush=True)
-        stop_res = run_colab(["stop", "-s", session_name], colab_env, check=False)
+        stop_res = run_colab(["stop", "-s", session_name], colab_env, check=False, timeout_sec=45)
         if stop_res.stdout:
             print(stop_res.stdout.strip(), flush=True)
-        usage_after = run_colab(["usage"], colab_env, check=False)
+        usage_after = run_colab(["usage"], colab_env, check=False, timeout_sec=45)
         if usage_after.stdout:
             print(usage_after.stdout.strip(), flush=True)
         adc_path.unlink(missing_ok=True)

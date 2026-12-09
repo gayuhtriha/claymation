@@ -1,16 +1,16 @@
 # ==============================================================================
-# CLAYMATION STUDIO V6.1 — AUTHORITATIVE PRODUCTION SPECIFICATION (YAML)
+# CLAYMATION STUDIO V6.1.6 — AUTHORITATIVE PRODUCTION SPECIFICATION (YAML)
 # Disusun langsung dari SKILL.md (claymation-film V6.1), studio_config.json,
-# dan topic_inbox.json terbaru sebagai referensi tunggal produksi Google Colab L4.
+# dan topic_inbox.json terbaru sebagai referensi tunggal produksi Google Colab GPU.
 # ==============================================================================
 
 studio:
   name: "ClayStudio Pure Macro Stop-Motion"
-  version: "6.1.1"
-  updated_at: "2026-12-09T09:30:00+07:00"
+  version: "6.1.6"
+  updated_at: "2026-12-09T19:45:00+07:00"
   execution_backend: "google_colab_cli_headless_l4"
-  auto_disconnect_gpu_on_finish: true   # Wajib matikan VM L4 detik itu juga begitu render selesai (0.00 CU/jam)
-  auto_daily_cron_render: false         # Ubah ke true bila ingin cron 07:05 WIB otomatis menyewa L4 setiap pagi
+  auto_disconnect_gpu_on_finish: true   # Wajib matikan VM GPU detik itu juga begitu render selesai (0.00 CU/jam)
+  auto_daily_cron_render: false         # Ubah ke true bila ingin cron 07:05 WIB otomatis menyewa GPU setiap pagi
 
 headless_automation:
   cli_package: "google-colab-cli"
@@ -19,9 +19,10 @@ headless_automation:
   fallback_gpus:
     - "A100"
     - "T4"
-  poll_interval_sec: 20
+  poll_interval_sec: 25
+  max_stall_sec: 1200
   request_timeout_sec: 60
-  delivery_mode: "github_releases_stream"
+  delivery_mode: "github_releases_native_api"
   sync_drive_via_gemini_schedule: true
 
 render_spec:
@@ -30,11 +31,11 @@ render_spec:
   height: 1920
   export_scale: "1"                     # Terkunci Full HD 1080x1920
   canvas_fps: 30
-  stop_motion_fps: 12                   # Standar 12 fps sejati (kadens 3:2 di React Film.tsx + FFmpeg I2V)
+  stop_motion_fps: 12                   # Standar 12 fps sejati (kadens 3:2 di React Film.tsx + Native 12fps Cinema Engine)
   stop_motion_pulldown: "3:2"
   screen_overlays: false                # Wajib 0 teks/caption/stiker vektor di layar (sesuai SKILL.md awal)
   remotion_version: "4.0.539"
-  film_concurrency: 8                   # Memanfaatkan penuh RAM 53 GB & vCPU mesin Colab L4
+  film_concurrency: 8                   # Memanfaatkan penuh RAM & vCPU mesin Colab
 
 visual_dna:
   style_lock_en: >-
@@ -59,8 +60,7 @@ visual_dna:
     scheduler: "DPMSolverMultistepScheduler_Karras"
     forbid_sdxl_turbo_4step: true
   i2v_motion_engine:
-    primary_l4: "Lightricks/LTX-Video"
-    secondary_l4: "stabilityai/stable-video-diffusion-img2vid-xt"
+    primary_l4: "stabilityai/stable-video-diffusion-img2vid-xt"
     fallback_mode: "tactile_12fps_multipose"
     quantized_fps: 12
 

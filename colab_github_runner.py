@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Jembatan Sinkronisasi Otomatis GitHub <-> Google Colab L4 (`colab_github_runner.py`):
+Jembatan Sinkronisasi Otomatis GitHub <-> Google Colab L4 (`colab_github_runner.py` — V6.1.6):
 Membaca `production_spec.yaml` dan `jobs/active_batch_job.yaml` langsung dari repositori GitHub `claymation`,
 menyinkronkan mesin terbaru ke `/content/drive/MyDrive/ClayStudio_V52`, menjalankan produksi Full HD 12fps,
-mengunggah laporan `continuity_ledger.json` + status job kembali ke GitHub (bila `GITHUB_TOKEN` tersedia di Colab Secrets),
+membersihkan & mengunggah laporan `continuity_ledger.json` + `topic_inbox.json` + status job kembali ke GitHub,
 dan opsional memutus runtime GPU L4 otomatis (`runtime.unassign()`) agar hemat Compute Unit Ultra!
 """
 import base64
@@ -25,13 +25,11 @@ def sync_repo_to_drive(repo_dir: Path, studio_root: Path):
         if (repo_dir / fn).exists():
             shutil.copy2(repo_dir / fn, studio_root / fn)
 
-    # Sinkronkan template & skrip claymation-film V6.1 ke Drive
     src_skill = repo_dir / "claymation-film"
     dst_skill = studio_root / "claymation-film"
     if src_skill.exists():
         shutil.copytree(src_skill, dst_skill, dirs_exist_ok=True)
 
-    # Inisialisasi ledger & inbox di Drive bila belum ada, atau gabungkan topik segar baru dari GitHub
     q_ledger = repo_dir / "queue/continuity_ledger.json"
     d_ledger = studio_root / "continuity_ledger.json"
     if q_ledger.exists() and not d_ledger.exists():
@@ -50,7 +48,7 @@ def push_file_to_github(owner_repo: str, rel_path: str, local_file: Path, token:
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
-        "User-Agent": "ClayStudio-Colab-Runner/6.1",
+        "User-Agent": "ClayStudio-Colab-Runner/6.1.6",
     }
     sha = None
     try:
@@ -107,7 +105,21 @@ def execute_single_job(repo_dir: Path, studio_root: Path, owner_repo: str, gh_to
         require_gpu=True,
     )
 
-    # Catat selesai & push ledger kembali ke GitHub bila token disetel
+    # Bersihkan topic_inbox.json agar konsisten 100% dengan headless_colab_worker.py
+    d_ledger = studio_root / "continuity_ledger.json"
+    d_inbox = studio_root / "topic_inbox.json"
+    if d_ledger.exists() and d_inbox.exists():
+        ledger_final = json.loads(d_ledger.read_text(encoding="utf-8"))
+        inbox_final = json.loads(d_inbox.read_text(encoding="utf-8"))
+        for slug_k, q_list in list(inbox_final.get("queue", {}).items()):
+            seen_s = set(ledger_final.get(slug_k, {}).get("recent_topics", []))
+            cleaned_q = [t for t in q_list if t == "auto" or t not in seen_s]
+            if "auto" not in cleaned_q:
+                cleaned_q.append("auto")
+            inbox_final["queue"][slug_k] = cleaned_q
+        inbox_final["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        d_inbox.write_text(json.dumps(inbox_final, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
     done_report = repo_dir / "jobs/last_completed_job.yaml"
     done_report.write_text(
         yaml.safe_dump(
@@ -122,7 +134,8 @@ def execute_single_job(repo_dir: Path, studio_root: Path, owner_repo: str, gh_to
         ),
         encoding="utf-8",
     )
-    push_file_to_github(owner_repo, "queue/continuity_ledger.json", studio_root / "continuity_ledger.json", gh_token, f"chore(ledger): update after {job.get('job_id')} [skip ci]")
+    push_file_to_github(owner_repo, "queue/continuity_ledger.json", d_ledger, gh_token, f"chore(ledger): update after {job.get('job_id')} [skip ci]")
+    push_file_to_github(owner_repo, "queue/topic_inbox.json", d_inbox, gh_token, f"chore(inbox): clean after {job.get('job_id')} [skip ci]")
     push_file_to_github(owner_repo, "jobs/last_completed_job.yaml", done_report, gh_token, f"chore(job): complete {job.get('job_id')} [skip ci]")
     return job.get("job_id"), auto_disc
 

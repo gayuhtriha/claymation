@@ -60,10 +60,10 @@ jobs:
         run: |
           python3 -m pip install -q --upgrade pip pyyaml google-colab-cli
           colab version
-          python3 -m py_compile pabrik_clay_v6_1.py scripts/dispatch_job.py scripts/headless_colab_worker.py scripts/orchestrate_colab_ci.py claymation-film/scripts/init_project.py claymation-film/scripts/qa_script.py claymation-film/scripts/qa_clay.py
+          python3 -m py_compile pabrik_clay_v6_1.py colab_github_runner.py scripts/dispatch_job.py scripts/headless_colab_worker.py scripts/orchestrate_colab_ci.py claymation-film/scripts/init_project.py claymation-film/scripts/qa_script.py claymation-film/scripts/qa_clay.py claymation-film/scripts/stt.py
           python3 claymation-film/scripts/init_project.py /tmp/ci_remotion_check uji_ci
           cd /tmp/ci_remotion_check && npm install --include=dev --silent --no-audit --no-fund && ./node_modules/.bin/tsc --noEmit
-          echo "Audit TypeScript Remotion 12fps, Python V6.1, & google-colab-cli LULUS 100%!"
+          echo "Audit TypeScript Remotion 12fps, Python V6.1.6, & google-colab-cli LULUS 100%!"
 
       - name: Terbitkan Tiket Pemicu Batch (jobs/active_batch_job.yaml)
         run: |
@@ -79,13 +79,13 @@ jobs:
       - name: Tentukan Apakah Eksekusi Headless GPU L4 Dijalankan
         id: decide
         run: |
-          EVENT_NAME="${{ github.event_name }}"
+          EVENT_NAME="${{ github.event.name || github.event_name }}"
           INPUT_EXEC="${{ github.event.inputs.execute_on_colab_l4 || 'true' }}"
           CRON_AUTO=$(python3 -c "import yaml; s=yaml.safe_load(open('production_spec.yaml')); print(str(s.get('studio',{}).get('auto_daily_cron_render', False)).lower())")
-          if [ "$EVENT_NAME" = "schedule" ] && [ "$CRON_AUTO" != "true" ]; then
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ] && [ "$CRON_AUTO" != "true" ]; then
             echo "run_gpu=false" >> "$GITHUB_OUTPUT"
             echo "Mode jadwal harian: hanya menyegarkan tiket YAML tanpa memotong Compute Unit (auto_daily_cron_render=false)."
-          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_EXEC" != "true" ]; then
+          elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_EXEC" != "true" ]; then
             echo "run_gpu=false" >> "$GITHUB_OUTPUT"
           else
             echo "run_gpu=true" >> "$GITHUB_OUTPUT"
@@ -110,7 +110,7 @@ jobs:
             SESS=$(cat "$RUNNER_TEMP/active_colab_session.txt")
             echo "Memastikan sesi darurat '$SESS' dimatikan..."
             PYTHONPATH=. python3 -c "import json, os; from scripts.orchestrate_colab_ci import parse_and_heal_adc_json; p=os.environ['RUNNER_TEMP']+'/adc_cleanup.json'; json.dump(parse_and_heal_adc_json(os.environ['COLAB_ADC_JSON']), open(p,'w')); os.chmod(p, 0o600)" || true
-            GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/adc_cleanup.json" REQUEST_TIMEOUT=60 colab --auth=adc stop -s "$SESS" || true
+            timeout 45s env GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/adc_cleanup.json" REQUEST_TIMEOUT=60 colab --auth=adc stop -s "$SESS" || true
             rm -f "$RUNNER_TEMP/adc_cleanup.json" "$RUNNER_TEMP/active_colab_session.txt"
           fi
 
