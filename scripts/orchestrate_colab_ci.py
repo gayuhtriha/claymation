@@ -251,6 +251,14 @@ def main():
     session_file = runner_tmp / "active_colab_session.txt"
     session_file.write_text(session_name, encoding="utf-8")
 
+    # Bersihkan sesi `clay-*` lama bila masih ada yang aktif di server Colab
+    sess_list_res = run_colab(["sessions"], colab_env, check=False)
+    if sess_list_res.stdout:
+        for m_old in re.findall(r"\[(clay-[a-z0-9\-]+)\]", sess_list_res.stdout):
+            if m_old != session_name:
+                print(f"  [Cleanup Stale Session] Mematikan sesi lama `{m_old}`...", flush=True)
+                run_colab(["stop", "-s", m_old], colab_env, check=False)
+
     print("=== [1/6] Memeriksa Saldo Compute Units Akun Google Colab (`colab --auth=adc usage`) ===", flush=True)
     usage_res = run_colab(["usage"], colab_env, check=False)
     if usage_res.stdout:
