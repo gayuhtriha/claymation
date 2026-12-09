@@ -214,7 +214,9 @@ def run_colab(args: list, env: dict, check: bool = True, capture: bool = True, t
         print(f"[colab TIMEOUT after {timeout_sec}s] Killing spinning CLI process: {' '.join(args)}", flush=True)
         if check:
             raise
-        return subprocess.CompletedProcess(cmd, returncode=124, stdout=te.stdout or "", stderr=f"TimeoutExpired({timeout_sec}s)")
+        out_str = te.stdout.decode("utf-8", errors="replace") if isinstance(te.stdout, (bytes, bytearray)) else (te.stdout or "")
+        err_str = te.stderr.decode("utf-8", errors="replace") if isinstance(te.stderr, (bytes, bytearray)) else (te.stderr or "")
+        return subprocess.CompletedProcess(cmd, returncode=124, stdout=out_str, stderr=f"TimeoutExpired({timeout_sec}s) {err_str}".strip())
     if check and res.returncode != 0:
         print(f"[colab ERROR exit={res.returncode}] cmd={' '.join(args)}", flush=True)
         if res.stdout:
@@ -311,9 +313,11 @@ def main():
     allocated_gpu = None
     try:
         for gpu_type in gpu_order:
-            for attempt in range(1, 3):
-                print(f"=== [3/6] Menyewa Runtime Google Colab `--gpu {gpu_type}` (Percobaan {attempt}/2, Sesi: `{session_name}`) ===", flush=True)
-                res_new = run_colab(["new", "-s", session_name, "--gpu", gpu_type], colab_env, check=False)
+            max_tries = 2 if gpu_type == "T4" else 1
+            alloc_timeout = 110 if gpu_type == "T4" else 65
+            for attempt in range(1, max_tries + 1):
+                print(f"=== [3/6] Menyewa Runtime Google Colab `--gpu {gpu_type}` (Percobaan {attempt}/{max_tries}, Sesi: `{session_name}`) ===", flush=True)
+                res_new = run_colab(["new", "-s", session_name, "--gpu", gpu_type], colab_env, check=False, timeout_sec=alloc_timeout)
                 if res_new.stdout:
                     print(res_new.stdout.strip(), flush=True)
                 if res_new.returncode == 0:
